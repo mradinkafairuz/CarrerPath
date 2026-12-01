@@ -147,15 +147,15 @@
       </div>
       <div class="card showcase-checklist" aria-label="Cuplikan analisis skill CareerPath">
         <div class="card-top">
-          <h3>Analisis skill inti</h3>
-          <span class="tag">2/4 ditandai</span>
+          <div><h3>Contoh analisis skill inti</h3><p class="item-sub">Coba tandai skill yang sudah kamu kuasai.</p></div>
+          <span class="tag" id="showcaseSkillCount" aria-live="polite">2/4 dimiliki</span>
         </div>
-        <div class="progress" aria-hidden="true"><span style="width:50%"></span></div>
+        <div class="progress" aria-hidden="true"><span id="showcaseSkillProgress" style="width:50%"></span></div>
         <ul class="demo-skill-list">
-          <li class="is-checked"><span class="check-box" data-icon="circle-check"></span><span>SQL dasar dan kueri tabel</span><small>Dimiliki</small></li>
-          <li class="is-checked"><span class="check-box" data-icon="circle-check"></span><span>Pengolahan data dengan spreadsheet</span><small>Dimiliki</small></li>
-          <li><span class="check-box" data-icon="circle"></span><span>Visualisasi data dan dashboard</span><small>Target belajar</small></li>
-          <li><span class="check-box" data-icon="circle"></span><span>Python untuk pembersihan data</span><small>Target belajar</small></li>
+          <li><button type="button" class="demo-skill-toggle is-checked" aria-pressed="true" data-demo-skill><span class="check-box" data-icon="circle-check" aria-hidden="true"></span><span>SQL dasar dan kueri tabel</span><small>Dimiliki</small></button></li>
+          <li><button type="button" class="demo-skill-toggle is-checked" aria-pressed="true" data-demo-skill><span class="check-box" data-icon="circle-check" aria-hidden="true"></span><span>Pengolahan data dengan spreadsheet</span><small>Dimiliki</small></button></li>
+          <li><button type="button" class="demo-skill-toggle" aria-pressed="false" data-demo-skill><span class="check-box" data-icon="circle" aria-hidden="true"></span><span>Visualisasi data dan dashboard</span><small>Target belajar</small></button></li>
+          <li><button type="button" class="demo-skill-toggle" aria-pressed="false" data-demo-skill><span class="check-box" data-icon="circle" aria-hidden="true"></span><span>Python untuk pembersihan data</span><small>Target belajar</small></button></li>
         </ul>
       </div>
     </section>
@@ -203,7 +203,7 @@
       <p class="sub">Kirim pertanyaan umum, saran, atau laporan masalah melalui kanal pengelola CareerPath.</p>
       <p class="contact-note">Untuk melindungi akunmu, jangan kirim kata sandi, kode verifikasi, atau informasi pembayaran sensitif di ruang publik.</p>
     </div>
-    <a class="btn btn-primary contact-action" href="https://github.com/mradinkafairuz" target="_blank" rel="noopener noreferrer">Hubungi pengelola di GitHub <span data-icon="external-link"></span></a>
+    <a class="btn btn-primary contact-action" href="https://wa.me/6281228515708?text=Halo%20pengelola%20CareerPath%2C%20saya%20ingin%20bertanya." target="_blank" rel="noopener noreferrer">Hubungi lewat WhatsApp <span data-icon="external-link"></span></a>
   </section>
 
   <section class="trust-section privacy-section" id="privasi">
@@ -275,8 +275,10 @@
       </label>
       <div class="appbar-right">
         <button class="icon-btn" id="notifyBtn" type="button" aria-label="Buka notifikasi dan pengingat"><span data-icon="bell"></span><span class="notify-dot" id="notifyDot" hidden></span></button>
-        <div class="avatar" aria-hidden="true" data-icon="user-round"></div>
-        <div class="user-meta">Pengunjung<small>Belum masuk</small></div>
+        <button type="button" class="user-account" id="userAccountBtn" data-page="login" aria-label="Masuk atau daftar untuk membuka profil">
+          <span class="avatar" aria-hidden="true" data-icon="user-round"></span>
+          <span class="user-meta">Pengunjung<small>Belum masuk · Masuk atau daftar</small></span>
+        </button>
       </div>
     </div>
 

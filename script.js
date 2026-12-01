@@ -346,6 +346,31 @@ const CERTS=[
   {id:'c-mkt-google',title:'Google Ads Certifications',car:'mkt',cost:'free',provider:'Google Skillshop',desc:'Sertifikasi Google Ads dapat dipelajari dan diambil melalui Skillshop.',url:'https://skillshop.withgoogle.com/'}
 ];
 
+let publishedContent={articles:[],certificates:[],jobs:[]};
+const staticContent={articles:[...A,...MORE_ARTICLES],certificates:CERTS};
+function contentItems(type){
+  const base=staticContent[type]||[];
+  const remote=publishedContent[type]||[];
+  const byId=new Map(remote.map(row=>[row.content_id,row]));
+  const items=base.map(item=>{
+    const override=byId.get(item.id);
+    if(override)byId.delete(item.id);
+    return override?{...item,...override.data,id:item.id,_contentId:item.id,_contentRowId:override.id,_contentManaged:true}:item;
+  });
+  for(const row of byId.values())items.push({...row.data,id:row.content_id,_contentId:row.content_id,_contentRowId:row.id,_contentManaged:true});
+  return items;
+}
+async function refreshPublishedContent(){
+  if(!authClient)return;
+  const{data,error}=await authClient.from('site_content').select('id,content_type,content_id,data').eq('is_published',true);
+  if(error)return;
+  publishedContent={
+    articles:data.filter(row=>row.content_type==='article'),
+    certificates:data.filter(row=>row.content_type==='certificate'),
+    jobs:data.filter(row=>row.content_type==='job')
+  };
+}
+
 const STAT=['Belum','Dilamar','Wawancara','Diterima','Ditolak'];
 const toastEl=$('#toast');let tt;
 const toast=m=>{toastEl.textContent=m;toastEl.classList.add('show');clearTimeout(tt);tt=setTimeout(()=>toastEl.classList.remove('show'),2800)};
@@ -400,7 +425,8 @@ const allJobs=()=>[
     r:[],
     u:`${p[1]}${encodeURIComponent(c.n)}`
   }))),
-  ...S.custom
+  ...S.custom,
+  ...contentItems('jobs')
 ];
 
 const mOf=id=>{const c=C.find(x=>x.id===id);return done()&&c?match(c):null};
@@ -497,8 +523,10 @@ function updateNotifyIndicator(){
 
 function updUser(){
   const signed=Boolean(S.authenticated&&S.name);
-  $$('.user-meta').forEach(u=>u.innerHTML=signed?`${esc(S.name)}<small>${esc(S.status||'Pengguna CareerPath')}</small>`:'Pengunjung<small>Belum masuk</small>');
+  $$('.user-meta').forEach(u=>u.innerHTML=signed?`${esc(S.name)}<small>${esc(S.status||'Pengguna CareerPath')}</small>`:'Pengunjung<small>Klik untuk masuk atau daftar</small>');
   $$('.appbar .avatar').forEach(a=>a.innerHTML=signed?esc(S.name.trim()[0].toUpperCase()):icon('user-round',18));
+  const userAccount=$('#userAccountBtn');
+  if(userAccount){userAccount.dataset.page=signed?'profile':'login';userAccount.setAttribute('aria-label',signed?'Buka profil '+S.name:'Masuk atau daftar untuk membuka profil')}
   const access=$('.top-actions [data-page="login"],.top-actions [data-page="dashboard"]');
   const signup=$('.top-actions [data-page="signup"]');
   const adminNav=$('#adminNav');
@@ -509,6 +537,7 @@ function updUser(){
   }
   if(signup)signup.hidden=signed;
   if(adminNav)adminNav.hidden=!S.isAdmin;
+  if(adminNav)adminNav.innerHTML=`<span class="nav-ico" data-icon="shield"></span>Dashboard Admin`;
   if(sideLogin)sideLogin.hidden=signed;
   if(sideSettings)sideSettings.hidden=!signed;
   if(signOutBtn)signOutBtn.hidden=!signed;
@@ -646,6 +675,7 @@ function openPasswordRecoveryModal(){
 
 async function initializeAuth(){
   if(!authClient){authReady=true;return}
+  await refreshPublishedContent();
   try{
     const{data,error}=await authClient.auth.getSession();
     if(error)throw error;
@@ -659,6 +689,8 @@ async function initializeAuth(){
     pendingProtectedRoute='';
     try{sessionStorage.removeItem('careerpath_pending_route')}catch{}
     showPage(next,{updateHash:false});
+  }else if(S.isAdmin){
+    showPage('admin',{updateHash:false});
   }
   if(location.hash.includes('type=recovery'))openPasswordRecoveryModal();
   authClient.auth.onAuthStateChange((event,session)=>{
@@ -732,7 +764,7 @@ function compareCareers(){
   const selected=(S.compare||[]).slice(0,2).map(id=>C.find(c=>c.id===id)).filter(Boolean);
   if(selected.length!==2){toast('Pilih tepat dua karier untuk dibandingkan.');return}
   const cols=selected.map(c=>{
-    const certs=CERTS.filter(x=>x.car===c.id);
+    const certs=contentItems('certificates').filter(x=>x.car===c.id);
     return `<article class="compare-column"><div class="section-kicker">${esc(c.n)}</div><h2>${done()?`${match(c)}% cocok`:'Belum ada skor'}</h2><p class="sub">${esc(c.d)}</p><h3>Skill inti</h3><div class="skill-chips">${chips(c.sk)}</div><h3>Langkah Peta Belajar</h3><ol>${c.s.map(s=>`<li>${esc(s[0])}</li>`).join('')}</ol><h3>Sertifikat terkait</h3><ul>${certs.map(x=>`<li>${esc(x.title)} · ${x.cost==='free'?'Gratis':'Berbayar'}</li>`).join('')}</ul></article>`;
   }).join('');
   modal(`<div class="section-kicker">Bandingkan karier</div><h2 style="margin:4px 0 16px">Pilih arah yang ingin kamu dalami</h2><div class="compare-grid">${cols}</div><button type="button" class="btn btn-soft" id="closeCompare" style="margin-top:16px">Tutup</button>`);
@@ -781,7 +813,7 @@ function buildPdfBlob(linesInput,filename){
 }
 
 function reportContent(){
-  const g=goal(),r=ranked().slice(0,3),scores=assessmentScores(),skills=[...new Set(g.sk||[])],owned=new Set(S.ownedSkills||[]),certs=CERTS.filter(x=>x.car===g.id),steps=g.s||[],doneSteps=S.done[g.id]||[],lines=[];
+  const g=goal(),r=ranked().slice(0,3),scores=assessmentScores(),skills=[...new Set(g.sk||[])],owned=new Set(S.ownedSkills||[]),certs=contentItems('certificates').filter(x=>x.car===g.id),steps=g.s||[],doneSteps=S.done[g.id]||[],lines=[];
   const add=(text,size=10)=>lines.push({text,size});
   add('CareerPath - Laporan Hasil Tes Potensi',18);
   add(`Tanggal dibuat: ${formatDate(new Date())}`,10);
@@ -910,7 +942,7 @@ function recs(){
 }
 
 function road(){
-  const g=goal(),d=S.done[g.id]||[],p=progOf(g),pg=$('#page-roadmap'),relevant=CERTS.filter(x=>x.car===g.id);
+  const g=goal(),d=S.done[g.id]||[],p=progOf(g),pg=$('#page-roadmap'),relevant=contentItems('certificates').filter(x=>x.car===g.id);
   const details=CAREER_DETAILS[g.id]||[];
   const totalHours=details.reduce((sum,item)=>sum+(parseInt(item.hours,10)||0),0);
   pg.innerHTML=head('Langkah kecil, progres nyata','Peta Belajar','Tandai sub-topik maupun tahap yang sudah selesai. Progres tersimpan otomatis.',`<select id="goalSel" aria-label="Target karier" style="height:44px;padding:0 12px;border-radius:8px;border:1px solid var(--border-strong);background:var(--app-surface)">${C.map(c=>`<option value="${c.id}"${c.id===g.id?' selected':''}>${esc(c.n)}</option>`).join('')}</select>`)+
@@ -1159,7 +1191,7 @@ function certificates(){
   const render=()=>{
     const q=$('#certSearch').value.trim().toLowerCase(),job=$('#certJob').value,cost=$('#certCost').value;
     certQuery=q;
-    const list=CERTS.filter(c=>(!q||(c.title+' '+c.provider+' '+c.desc).toLowerCase().includes(q))&&(!job||c.car===job)&&(!cost||c.cost===cost));
+    const list=contentItems('certificates').filter(c=>(!q||(c.title+' '+c.provider+' '+c.desc).toLowerCase().includes(q))&&(!job||c.car===job)&&(!cost||c.cost===cost));
     $('#certCount').textContent=`${list.length} sertifikat ditemukan`;
     $('#certList').innerHTML=list.length?list.map(certCard).join(''):'<div class="notice">Belum ada sertifikat untuk pilihan filter ini.</div>';
   };
@@ -1168,7 +1200,7 @@ function certificates(){
 
 let articleQuery='',articleTag='';
 function arts(){
-  const items=[...A,...MORE_ARTICLES];
+  const items=contentItems('articles');
   const tags=[...new Set(items.map(a=>a.tag))];
   $('#page-articles').innerHTML=head('Belajar & bertumbuh','Artikel & Panduan Karier','Panduan praktis, cerita tokoh, dan langkah yang bisa langsung kamu coba.')+
     `<div class="card article-filters"><input id="artSearch" aria-label="Cari artikel" value="${esc(articleQuery)}" placeholder="Cari topik artikel atau nama tokoh"><select id="artTag" aria-label="Filter kategori artikel"><option value="">Semua kategori</option>${tags.map(t=>`<option${articleTag===t?' selected':''}>${esc(t)}</option>`).join('')}</select></div>`+
@@ -1248,7 +1280,7 @@ function accessPage(mode='login'){
     $('#rememberMe')?.addEventListener('change',e=>setRememberPref(e.target.checked));
   }
   const status=page.querySelector('.auth-status');
-  status.textContent=authClient?'Login dikelola Supabase. Progres akun disinkronkan saat kamu masuk.':'Layanan login belum dapat dimuat. Periksa koneksi internet lalu muat ulang halaman.';
+  status.textContent=authClient?'Masuk untuk melanjutkan progres yang tersimpan di akunmu.':'Layanan login belum dapat dimuat. Periksa koneksi internet lalu muat ulang halaman.';
   $('#accessForm').onsubmit=async e=>{
     e.preventDefault();
     if(!authReady){status.textContent='Sedang memeriksa sesi akun. Coba lagi sebentar.';return}
@@ -1267,7 +1299,7 @@ function accessPage(mode='login'){
         setRememberPref($('#rememberMe')?.checked??true);
         const {data,error}=await authClient.auth.signInWithPassword({email,password});
         if(error)throw error;
-        await applySession(data.user);const next=pendingProtectedRoute||'dashboard';pendingProtectedRoute='';try{sessionStorage.removeItem('careerpath_pending_route')}catch{}showPage(next);toast('Berhasil masuk.');
+        await applySession(data.user);const next=pendingProtectedRoute||(S.isAdmin?'admin':'dashboard');pendingProtectedRoute='';try{sessionStorage.removeItem('careerpath_pending_route')}catch{}showPage(next);toast('Berhasil masuk.');
       }
     }catch(error){
       status.textContent=authErrorMessage(error);
@@ -1318,16 +1350,17 @@ async function requestPremiumPayment(){
   };
 }
 
-let adminTab='payments',adminSearch='',adminStatusFilter='';
+let adminTab='payments',adminSearch='',adminStatusFilter='',adminContentType='article';
 async function adminPage(){
   const page=$('#page-admin');
   if(!S.isAdmin){page.innerHTML=head('Akses terbatas','Dashboard Admin','Akun ini belum memiliki izin admin.');return}
   page.innerHTML=head('Pengelolaan CareerPath','Dashboard Admin','Verifikasi transfer DANA Premium dan pantau prospek institusi.')+'<div class="notice admin-loading" role="status">Memuat data admin…</div>';
 
-  const[{data:rows,error},{data:profiles},{data:inquiries,error:inqErr}]=await Promise.all([
+  const[{data:rows,error},{data:profiles},{data:inquiries,error:inqErr},{data:contentRows,error:contentErr}]=await Promise.all([
     authClient.from('premium_payment_requests').select('id,user_id,plan,amount_idr,payment_method,payer_name,transfer_reference,status,created_at,reviewed_at,admin_note').order('created_at',{ascending:false}),
     authClient.from('profiles').select('id,full_name,email').then(res=>res).catch(()=>({data:null})),
-    authClient.from('institution_inquiries').select('id,institution_name,contact_email,estimated_students,notes,status,created_at').order('created_at',{ascending:false}).then(res=>res).catch(()=>({data:null,error:true}))
+    authClient.from('institution_inquiries').select('id,institution_name,contact_email,estimated_students,notes,status,created_at').order('created_at',{ascending:false}).then(res=>res).catch(()=>({data:null,error:true})),
+    authClient.from('site_content').select('id,content_type,content_id,data,is_published,updated_at').order('updated_at',{ascending:false}).then(res=>res).catch(()=>({data:null,error:true}))
   ]);
 
   if(error){
@@ -1347,7 +1380,7 @@ async function adminPage(){
 
   page.innerHTML=head('Pengelolaan CareerPath','Dashboard Admin','Verifikasi transfer DANA, tulis catatan review, dan kelola prospek kampus.','<button type="button" class="btn btn-secondary" id="refreshAdmin">Muat ulang</button>')+
     `<div class="admin-stats"><article><small>Menunggu</small><strong>${pending}</strong></article><article><small>Disetujui</small><strong>${approved}</strong></article><article><small>Ditolak</small><strong>${rejected}</strong></article><article><small>Nominal disetujui</small><strong>Rp${revenue.toLocaleString('id-ID')}</strong></article></div>`+
-    `<div class="admin-tabs"><button type="button" class="admin-tab${adminTab==='payments'?' active':''}" data-admin-tab="payments">Verifikasi Pembayaran (${rows.length})</button><button type="button" class="admin-tab${adminTab==='inquiries'?' active':''}" data-admin-tab="inquiries">Prospek Institusi (${inquiryRows.length})</button></div>`+
+    `<div class="admin-tabs"><button type="button" class="admin-tab${adminTab==='payments'?' active':''}" data-admin-tab="payments">Verifikasi Pembayaran (${rows.length})</button><button type="button" class="admin-tab${adminTab==='inquiries'?' active':''}" data-admin-tab="inquiries">Prospek Institusi (${inquiryRows.length})</button><button type="button" class="admin-tab${adminTab==='content'?' active':''}" data-admin-tab="content">Kelola Konten</button></div>`+
     `<div id="adminBody"></div>`;
 
   $('#refreshAdmin').onclick=adminPage;
@@ -1383,6 +1416,54 @@ async function adminPage(){
     };
   };
 
+  const openContentModal=(type,initial={},contentId='')=>{
+    const labels={article:'artikel',certificate:'sertifikat',job:'lowongan'},isArticle=type==='article',isCertificate=type==='certificate';
+    const title=isArticle?initial.t:isCertificate?initial.title:initial.t;
+    const field=(id,label,value='',extra='')=>`<div class="field"><label for="${id}">${label}</label><input id="${id}" value="${esc(value||'')}" ${extra}></div>`;
+    const careerSelect=`<div class="field"><label for="contentCareer">Karier terkait</label><select id="contentCareer">${C.map(c=>`<option value="${esc(c.id)}"${initial.car===c.id?' selected':''}>${esc(c.n)}</option>`).join('')}</select></div>`;
+    const fields=isArticle?
+      `${field('contentTitle','Judul',initial.t,'required maxlength="160"')}${field('contentTag','Kategori',initial.tag,'required maxlength="80"')}${field('contentSummary','Ringkasan',initial.s,'required maxlength="240"')}${field('contentAuthor','Penulis',initial.author||'Tim CareerPath','maxlength="100"')}<div class="field"><label for="contentBody">Isi artikel (satu paragraf per baris)</label><textarea id="contentBody" required>${esc((initial.b||[]).join('\n'))}</textarea></div>${field('contentSource','Tautan sumber (opsional)',initial.source,'type="url"')}${field('contentSourceLabel','Nama sumber (opsional)',initial.sourceLabel,'maxlength="120"')}`:
+      isCertificate?
+      `${field('contentTitle','Nama sertifikat',initial.title,'required maxlength="160"')}${field('contentProvider','Penyedia',initial.provider,'required maxlength="120"')}${careerSelect}<div class="field"><label for="contentCost">Biaya</label><select id="contentCost"><option value="free"${initial.cost==='free'?' selected':''}>Gratis</option><option value="paid"${initial.cost==='paid'?' selected':''}>Berbayar</option></select></div>${field('contentSummary','Keterangan',initial.desc,'required maxlength="300"')}${field('contentUrl','Tautan penyedia',initial.url,'type="url" required')}`:
+      `${field('contentTitle','Posisi',initial.t,'required maxlength="160"')}${field('contentCompany','Perusahaan',initial.c,'required maxlength="140"')}${careerSelect}${field('contentLocation','Lokasi',initial.l||'Indonesia','required maxlength="100"')}<div class="field"><label for="contentType">Tipe kerja</label><select id="contentType">${['Penuh waktu','Magang','Kontrak','Remote'].map(x=>`<option${(initial.ty||'Penuh waktu')===x?' selected':''}>${x}</option>`).join('')}</select></div>${field('contentSummary','Deskripsi',initial.d,'required maxlength="500"')}${field('contentUrl','Tautan lowongan',initial.u,'type="url" required')}${field('contentPublishedAt','Tanggal publikasi',initial.publishedAt,'type="date"')}<div class="field"><label for="contentRequirements">Persyaratan (satu per baris)</label><textarea id="contentRequirements">${esc((initial.r||[]).join('\n'))}</textarea></div>`;
+    modal(`<div class="section-kicker">CMS CareerPath</div><h2>${contentId?'Edit':'Tambah'} ${labels[type]}</h2><form id="contentForm" class="admin-content-form">${fields}<div class="payment-actions"><button class="btn btn-primary" type="submit">Simpan dan publikasikan</button><button class="btn btn-soft" type="button" id="cancelContent">Batal</button></div><p class="item-sub" id="contentStatus" role="status"></p></form>`);
+    $('#cancelContent').onclick=closeModal;
+    $('#contentForm').onsubmit=async e=>{
+      e.preventDefault();
+      const submit=e.currentTarget.querySelector('[type="submit"]'),status=$('#contentStatus');submit.disabled=true;status.textContent='Menyimpan konten…';
+      const data=isArticle?{t:$('#contentTitle').value.trim(),tag:$('#contentTag').value.trim(),s:$('#contentSummary').value.trim(),author:$('#contentAuthor').value.trim()||'Tim CareerPath',b:$('#contentBody').value.split('\n').map(x=>x.trim()).filter(Boolean),source:$('#contentSource').value.trim(),sourceLabel:$('#contentSourceLabel').value.trim()}:
+        isCertificate?{title:$('#contentTitle').value.trim(),provider:$('#contentProvider').value.trim(),car:$('#contentCareer').value,cost:$('#contentCost').value,desc:$('#contentSummary').value.trim(),url:$('#contentUrl').value.trim()}:
+        {t:$('#contentTitle').value.trim(),c:$('#contentCompany').value.trim(),car:$('#contentCareer').value,l:$('#contentLocation').value.trim(),ty:$('#contentType').value,d:$('#contentSummary').value.trim(),u:$('#contentUrl').value.trim(),publishedAt:$('#contentPublishedAt').value,r:$('#contentRequirements').value.split('\n').map(x=>x.trim()).filter(Boolean)};
+      const stableId=contentId||`cp-${crypto.randomUUID()}`;
+      const{error:saveError}=await authClient.from('site_content').upsert({content_type:type,content_id:stableId,data,is_published:true,updated_at:new Date().toISOString()},{onConflict:'content_type,content_id'});
+      submit.disabled=false;
+      if(saveError){status.textContent='Konten belum tersimpan. Pastikan migrasi site_content sudah dijalankan.';return}
+      closeModal();toast('Konten berhasil dipublikasikan.');await refreshPublishedContent();adminPage();
+    };
+  };
+
+  function renderContentTab(){
+    const body=$('#adminBody');
+    if(contentErr){body.innerHTML='<div class="card"><h2>Pengelolaan konten belum aktif</h2><p class="sub">Jalankan migrasi <code>20261202110000_site_content_cms.sql</code> di Supabase. Setelah itu muat ulang halaman admin.</p></div>';return}
+    const type=adminContentType,seeds=type==='article'?staticContent.articles:type==='certificate'?staticContent.certificates:[];
+    const records=(contentRows||[]).filter(row=>row.content_type===type),recordById=new Map(records.map(row=>[row.content_id,row]));
+    const titleOf=item=>type==='certificate'?item.title:item.t;
+    const knownIds=new Set(seeds.map(item=>item.id));
+    const entries=seeds.map(item=>{const record=recordById.get(item.id);if(record)recordById.delete(item.id);return{item:record?{...item,...record.data}:item,id:item.id,record,isSeed:true}});
+    for(const row of recordById.values())entries.push({item:{...row.data,id:row.content_id},id:row.content_id,record:row,isSeed:false});
+    const labels={article:'Artikel',certificate:'Sertifikat',job:'Lowongan'};
+    body.innerHTML=`<div class="admin-content-toolbar"><div class="admin-tabs" aria-label="Jenis konten">${Object.entries(labels).map(([key,label])=>`<button type="button" class="admin-tab${type===key?' active':''}" data-content-type="${key}">${label}</button>`).join('')}</div><button class="btn btn-primary" type="button" id="addContent">Tambah ${labels[type]}</button></div>${entries.length?`<div class="admin-content-list">${entries.map(({item,id,record,isSeed})=>`<article class="admin-content-row"><div><div class="card-top"><h3>${esc(titleOf(item)||'Tanpa judul')}</h3><span class="tag ${isSeed?'':'accent'}">${isSeed?(record?'Bawaan · disesuaikan':'Konten bawaan'):'Konten admin'}</span></div><p class="sub">${esc(type==='article'?`${item.tag||'Artikel'} · ${item.author||'Tim CareerPath'}`:type==='certificate'?`${item.provider||''} · ${item.cost==='free'?'Gratis':'Berbayar'}`:`${item.c||''} · ${item.l||''}`)}</p></div><div class="admin-actions"><button type="button" class="btn btn-secondary" data-edit-content="${esc(id)}">Edit</button>${record?`<button type="button" class="btn btn-soft" data-delete-content="${esc(id)}">${isSeed?'Pulihkan bawaan':'Hapus'}</button>`:''}</div></article>`).join('')}</div>`:'<div class="card"><p class="sub">Belum ada konten pada kategori ini.</p></div>'}`;
+    body.querySelectorAll('[data-content-type]').forEach(btn=>btn.onclick=()=>{adminContentType=btn.dataset.contentType;renderContentTab()});
+    $('#addContent').onclick=()=>openContentModal(type,{},'');
+    body.querySelectorAll('[data-edit-content]').forEach(btn=>btn.onclick=()=>{const entry=entries.find(x=>x.id===btn.dataset.editContent);if(entry)openContentModal(type,entry.item,entry.id)});
+    body.querySelectorAll('[data-delete-content]').forEach(btn=>btn.onclick=async()=>{
+      const row=records.find(x=>x.content_id===btn.dataset.deleteContent);if(!row)return;
+      const{error:deleteError}=await authClient.from('site_content').delete().eq('id',row.id);
+      if(deleteError){toast('Perubahan konten gagal dibatalkan.');return}
+      toast(knownIds.has(row.content_id)?'Konten bawaan dipulihkan.':'Konten dihapus.');await refreshPublishedContent();adminPage();
+    });
+  }
+
   function renderAdminTab(){
     page.querySelectorAll('[data-admin-tab]').forEach(b=>b.classList.toggle('active',b.dataset.adminTab===adminTab));
     const body=$('#adminBody');
@@ -1407,6 +1488,8 @@ async function adminPage(){
         });
       };
       $('#admSearch').oninput=renderRows;$('#admStatus').onchange=renderRows;renderRows();
+    }else if(adminTab==='content'){
+      renderContentTab();
     }else{
       body.innerHTML=`<div class="card admin-table-wrap">${inqErr?'<div class="notice" style="margin-bottom:16px">Tabel <code>institution_inquiries</code> belum tersedia di Supabase; menampilkan catatan lokal jika ada.</div>':''}${inquiryRows.length?`<div class="admin-list">${inquiryRows.map(x=>`<article class="admin-payment"><div><div class="card-top"><h3>${esc(x.institution_name||x.name||'Institusi')}</h3><span class="tag ${x.status==='contacted'?'accent':x.status==='closed'?'pos':''}">${esc(x.status||'new')}</span></div><p class="sub">${esc(x.contact_email||x.email||'-')} · Perkiraan ${esc(x.estimated_students||x.students||'-')} mahasiswa</p>${x.notes?`<p class="item-sub">${esc(x.notes)}</p>`:''}<small>${x.created_at?esc(formatDate(x.created_at)):''}</small></div>${x.id&&!inqErr?`<div class="admin-actions"><select aria-label="Status prospek" data-inq-status="${esc(x.id)}" style="height:40px;padding:0 10px;border-radius:8px;border:1px solid var(--border-strong)">${['new','contacted','closed'].map(st=>`<option value="${st}"${x.status===st?' selected':''}>${st}</option>`).join('')}</select></div>`:''}</article>`).join('')}</div>`:'<p class="sub">Belum ada pengajuan prospek institusi.</p>'}</div>`;
       body.querySelectorAll('[data-inq-status]').forEach(sel=>sel.onchange=async()=>{
@@ -1530,6 +1613,7 @@ sidebarBackdrop?.addEventListener('click',closeMobileDrawers);
 
 function showPage(n,{updateHash=true}={}){
   if(!VALID_PAGES.has(n))n='landing';
+  if(S.isAdmin&&!['admin','profile'].includes(n))n='admin';
   if(PROTECTED_PAGES.has(n)&&!S.authenticated){
     pendingProtectedRoute=n;
     try{sessionStorage.setItem('careerpath_pending_route',n)}catch{}
@@ -1537,6 +1621,7 @@ function showPage(n,{updateHash=true}={}){
     toast('Silakan masuk untuk membuka area akun.');
   }
   if(n==='admin'&&!S.isAdmin){n=S.authenticated?'dashboard':'login';toast('Akun ini belum memiliki izin admin.')}
+  document.body.classList.toggle('admin-mode',Boolean(S.isAdmin));
   closeMobileDrawers();
   if(R[n])R[n]();
   const isPublic=['landing','login','signup'].includes(n);
@@ -1564,6 +1649,18 @@ function showPage(n,{updateHash=true}={}){
 }
 
 document.addEventListener('click',e=>{
+  const demoSkill=e.target.closest('[data-demo-skill]');
+  if(demoSkill){
+    const checked=demoSkill.getAttribute('aria-pressed')!=='true';
+    demoSkill.setAttribute('aria-pressed',String(checked));
+    demoSkill.classList.toggle('is-checked',checked);
+    demoSkill.querySelector('.check-box').innerHTML=icon(checked?'circle-check':'circle',16);
+    demoSkill.querySelector('small').textContent=checked?'Dimiliki':'Target belajar';
+    const count=$$('[data-demo-skill][aria-pressed="true"]').length;
+    $('#showcaseSkillCount').textContent=`${count}/4 dimiliki`;
+    $('#showcaseSkillProgress').style.width=`${count*25}%`;
+    return;
+  }
   const report=e.target.closest('[data-download-report]');
   if(report){e.preventDefault();downloadReport();return}
   const nav=e.target.closest('[data-page]');
@@ -1600,8 +1697,8 @@ $('#globalSearch').addEventListener('keydown',e=>{
   const v=e.target.value.trim().toLowerCase();
   if(!v)return;
   const c=C.find(x=>(x.n+' '+x.sk.join(' ')).toLowerCase().includes(v));
-  const artMatch=[...A,...MORE_ARTICLES].some(a=>(a.t+' '+a.s+' '+a.tag).toLowerCase().includes(v));
-  const certMatch=CERTS.some(x=>(x.title+' '+x.provider+' '+x.desc).toLowerCase().includes(v));
+  const artMatch=contentItems('articles').some(a=>(a.t+' '+a.s+' '+a.tag).toLowerCase().includes(v));
+  const certMatch=contentItems('certificates').some(x=>(x.title+' '+x.provider+' '+x.desc).toLowerCase().includes(v));
 
   if(/portofolio|cv|resume/.test(v))showPage('portfolio');
   else if(/wawancara|interview/.test(v))showPage('interview');

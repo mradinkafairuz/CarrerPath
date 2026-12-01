@@ -12,22 +12,33 @@ Jalankan seluruh file SQL di folder `supabase/migrations/` secara berurutan di S
    - Tabel `public.profiles` (agar nama & email pengaju tampil di Dashboard Admin).
    - Tabel `public.user_progress` (sinkronisasi Tes Potensi, Peta Belajar, Portofolio, Latihan STAR, dan Lamaran).
    - Tabel `public.institution_inquiries` (pengajuan Paket Institusi dari kampus/mitra).
+4. `20261202110000_site_content_cms.sql` — tabel `public.site_content` untuk mengelola artikel, sertifikat, dan lowongan dengan akses baca publik untuk konten terbit serta perubahan hanya oleh admin.
 
 ## 2. Menyiapkan Akun Admin
 
 Dashboard admin menggunakan klaim `app_metadata.role = 'admin'` dari Supabase Auth. Klaim ini tidak dapat diubah oleh pengguna dari browser dan dipakai oleh Row Level Security.
 
-1. Buat akun CareerPath dan konfirmasi email admin.
-2. Di Supabase Dashboard, buka SQL Editor dan jalankan perintah berikut. Ganti alamat contoh dengan email akun admin yang sudah dibuat.
+1. Pastikan akun `mradinkafairuz@gmail.com` sudah dibuat melalui formulir Daftar CareerPath atau Supabase Authentication, lalu konfirmasi emailnya. Tetapkan kata sandi melalui alur akun; kata sandi tidak perlu dimasukkan ke kode atau SQL.
+2. Di Supabase Dashboard, buka SQL Editor dan jalankan perintah berikut untuk memberi akun tersebut peran admin:
 
 ```sql
-update auth.users
-set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb)
-  || jsonb_build_object('role', 'admin')
-where lower(email) = lower('admin@example.com');
+do $$
+declare
+  affected integer;
+begin
+  update auth.users
+  set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb)
+    || jsonb_build_object('role', 'admin')
+  where lower(email) = lower('mradinkafairuz@gmail.com');
+
+  get diagnostics affected = row_count;
+  if affected <> 1 then
+    raise exception 'Akun mradinkafairuz@gmail.com tidak ditemukan atau hasilnya bukan satu akun. Buat/cek akun terlebih dahulu.';
+  end if;
+end $$;
 ```
 
-3. Pastikan query mengubah tepat satu baris, lalu keluar dan masuk kembali ke CareerPath agar token memuat klaim admin terbaru.
-4. Menu **Admin** akan muncul. Admin dapat memfilter dan memverifikasi pengajuan pembayaran DANA (termasuk menulis catatan/alasan penolakan `admin_note`) serta memantau prospek Paket Institusi.
+3. Keluar lalu masuk kembali ke CareerPath menggunakan `mradinkafairuz@gmail.com`. Formulir **Masuk** yang sama digunakan untuk admin; setelah token diperbarui, menu **Admin** akan muncul.
+4. Admin dapat memfilter dan memverifikasi pengajuan pembayaran DANA (termasuk menulis catatan/alasan penolakan `admin_note`) serta memantau prospek Paket Institusi.
 
 Jangan memakai `user_metadata` untuk peran admin karena pengguna dapat mengubah metadata tersebut sendiri. Untuk mencabut akses, hapus properti `role` dari `raw_app_meta_data`, lalu minta admin keluar dan masuk kembali.

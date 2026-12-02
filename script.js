@@ -177,6 +177,7 @@ const dynamicAuthStorage={
 
 const SUPABASE_URL='https://numavhpymucrhvqpjeiu.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY='sb_publishable_qVQZV56ZJ-6GDuI62F3e5w_N4NcseBp';
+const AUTH_EMAIL_REDIRECT='https://carrerpath-rosy.vercel.app';
 const authClient=window.supabase?.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY,{auth:{storage:dynamicAuthStorage}});
 
 const T=['Analitis','Kreatif','Strategis','Sosial'];
@@ -1417,10 +1418,10 @@ function accessPage(mode='login'){
     try{
       const email=$('#authEmail').value.trim(),password=$('#authPassword').value;
       if(signup){
-        const {data,error}=await authClient.auth.signUp({email,password,options:{data:{full_name:$('#authName').value.trim()}}});
+        const {data,error}=await authClient.auth.signUp({email,password,options:{data:{full_name:$('#authName').value.trim()},emailRedirectTo:AUTH_EMAIL_REDIRECT}});
         if(error)throw error;
         if(data.session){await applySession(data.user);const next=pendingProtectedRoute||'dashboard';pendingProtectedRoute='';try{sessionStorage.removeItem('careerpath_pending_route')}catch{}showPage(next);toast('Akun berhasil dibuat.')}
-        else{status.textContent='Akun dibuat. Cek email untuk mengonfirmasi alamat sebelum masuk.'}
+        else{status.textContent='Pendaftaran diterima. Buka email untuk mengonfirmasi akun, lalu masuk ke CareerPath.'}
       }else{
         setRememberPref($('#rememberMe')?.checked??true);
         const {data,error}=await authClient.auth.signInWithPassword({email,password});

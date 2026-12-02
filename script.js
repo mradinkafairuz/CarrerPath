@@ -346,40 +346,164 @@ const CERTS=[
   {id:'c-mkt-google',title:'Google Ads Certifications',car:'mkt',cost:'free',provider:'Google Skillshop',desc:'Sertifikasi Google Ads dapat dipelajari dan diambil melalui Skillshop.',url:'https://skillshop.withgoogle.com/'}
 ];
 
-let publishedContent={articles:[],certificates:[],jobs:[]};
-const staticContent={articles:[...A,...MORE_ARTICLES],certificates:CERTS};
-function contentItems(type){
-  const base=staticContent[type]||[];
-  const remote=publishedContent[type]||[];
-  const byId=new Map(remote.map(row=>[row.content_id,row]));
-  const items=base.map(item=>{
-    const override=byId.get(item.id);
-    if(override)byId.delete(item.id);
-    return override?{...item,...override.data,id:item.id,_contentId:item.id,_contentRowId:override.id,_contentManaged:true}:item;
+const DEFAULT_SITE_CONFIG={
+  danaNumber:'081228515708',
+  premiumPrice:19000,
+  premiumDurationDays:30,
+  institutionPriceLabel:'Rp5.000–Rp10.000',
+  maintenanceBanner:'',
+  featureFlags:{
+    assessment:true,
+    roadmap:true,
+    portfolio:true,
+    interview:true,
+    jobs:true,
+    articles:true,
+    certificates:true,
+    premiumPaywall:true
+  }
+};
+
+const SITE_CONFIG_KEY='careerpath_site_config_v1',CMS_LOCAL_KEY='careerpath_admin_cms_v1';
+let siteConfig=loadLocalSiteConfig();
+
+function loadLocalSiteConfig(){
+  try{
+    const raw=localStorage.getItem(SITE_CONFIG_KEY);
+    if(!raw)return structuredCloneSafe(DEFAULT_SITE_CONFIG);
+    const parsed=JSON.parse(raw);
+    return{
+      ...DEFAULT_SITE_CONFIG,
+      ...parsed,
+      featureFlags:{...DEFAULT_SITE_CONFIG.featureFlags,...(parsed.featureFlags||{})}
+    };
+  }catch{
+    return structuredCloneSafe(DEFAULT_SITE_CONFIG);
+  }
+}
+
+function structuredCloneSafe(obj){
+  return JSON.parse(JSON.stringify(obj));
+}
+
+function saveLocalSiteConfig(){
+  try{localStorage.setItem(SITE_CONFIG_KEY,JSON.stringify(siteConfig))}catch{}
+}
+
+function applySiteConfigToUI(){
+  const banner=$('#siteBanner');
+  if(banner){
+    const text=String(siteConfig.maintenanceBanner||'').trim();
+    banner.textContent=text;
+    banner.hidden=!text;
+  }
+  const flags=siteConfig.featureFlags||DEFAULT_SITE_CONFIG.featureFlags;
+  ['assessment','roadmap','portfolio','interview','jobs','articles','certificates'].forEach(key=>{
+    const enabled=flags[key]!==false;
+    $$(`.side-nav [data-page="${key}"], .topnav [data-page="${key}"]`).forEach(el=>{
+      el.hidden=!enabled&&!S.isAdmin;
+    });
+    const featCard=$(`#page-features [data-page="${key}"]`)?.closest('.feature-item,.feature-highlight');
+    if(featCard)featCard.hidden=!enabled&&!S.isAdmin;
   });
-  for(const row of byId.values())items.push({...row.data,id:row.content_id,_contentId:row.content_id,_contentRowId:row.id,_contentManaged:true});
+}
+
+let publishedContent={career:[],job:[],certificate:[],article:[],interview:[]};
+const staticInterviewFlat=Object.entries(INTERVIEW_BANK).flatMap(([car,list])=>list.map(item=>({...item,car})));
+const staticContent={
+  career:C,
+  job:[],
+  certificate:CERTS,
+  article:[...A,...MORE_ARTICLES],
+  interview:staticInterviewFlat
+};
+
+function loadLocalCmsRows(){
+  try{
+    const raw=localStorage.getItem(CMS_LOCAL_KEY);
+    const arr=raw?JSON.parse(raw):[];
+    return Array.isArray(arr)?arr:[];
+  }catch{return[]}
+}
+
+function saveLocalCmsRows(rows){
+  try{localStorage.setItem(CMS_LOCAL_KEY,JSON.stringify(rows))}catch{}
+}
+
+function setPublishedFromRows(rows){
+  publishedContent={career:[],job:[],certificate:[],article:[],interview:[]};
+  (rows||[]).forEach(row=>{
+    if(publishedContent[row.kind])publishedContent[row.kind].push(row);
+  });
+}
+
+function contentItems(kind,{includeInactive=false}={}){
+  const base=staticContent[kind]||[];
+  const remote=publishedContent[kind]||[];
+  const byId=new Map(remote.map(row=>[row.id,row]));
+  const items=[];
+  base.forEach(item=>{
+    const override=byId.get(item.id);
+    if(override){
+      byId.delete(item.id);
+      if(includeInactive||override.is_active!==false){
+        items.push({...item,...override.payload,id:item.id,is_active:override.is_active!==false,_cmsRow:override,_isSeed:true});
+      }
+    }else{
+      items.push({...item,is_active:true,_isSeed:true});
+    }
+  });
+  for(const row of byId.values()){
+    if(includeInactive||row.is_active!==false){
+      items.push({...row.payload,id:row.id,is_active:row.is_active!==false,_cmsRow:row,_isSeed:false});
+    }
+  }
   return items;
 }
+
+const getCareers=()=>contentItems('career');
+const getCerts=()=>contentItems('certificate');
+const getArticles=()=>contentItems('article');
+const getInterviewQuestions=careerId=>contentItems('interview').filter(x=>x.car===careerId);
+
 async function refreshPublishedContent(){
-  if(!authClient)return;
-  const{data,error}=await authClient.from('site_content').select('id,content_type,content_id,data').eq('is_published',true);
-  if(error)return;
-  publishedContent={
-    articles:data.filter(row=>row.content_type==='article'),
-    certificates:data.filter(row=>row.content_type==='certificate'),
-    jobs:data.filter(row=>row.content_type==='job')
-  };
+  const localRows=loadLocalCmsRows();
+  setPublishedFromRows(localRows);
+  if(!authClient){applySiteConfigToUI();return{cmsRemote:false,settingsRemote:false}}
+  let cmsRemote=false,settingsRemote=false;
+  try{
+    const{data,error}=await authClient.from('cms_content').select('id,kind,payload,is_active,updated_at').order('updated_at',{ascending:false});
+    if(!error&&Array.isArray(data)){
+      cmsRemote=true;
+      setPublishedFromRows(data);
+      saveLocalCmsRows(data);
+    }
+  }catch{}
+  try{
+    const{data:cfgRow,error:cfgErr}=await authClient.from('app_settings').select('value').eq('key','platform_config').maybeSingle();
+    if(!cfgErr&&cfgRow?.value){
+      settingsRemote=true;
+      siteConfig={
+        ...DEFAULT_SITE_CONFIG,
+        ...cfgRow.value,
+        featureFlags:{...DEFAULT_SITE_CONFIG.featureFlags,...(cfgRow.value.featureFlags||{})}
+      };
+      saveLocalSiteConfig();
+    }
+  }catch{}
+  applySiteConfigToUI();
+  return{cmsRemote,settingsRemote};
 }
 
 const STAT=['Belum','Dilamar','Wawancara','Diterima','Ditolak'];
 const toastEl=$('#toast');let tt;
 const toast=m=>{toastEl.textContent=m;toastEl.classList.add('show');clearTimeout(tt);tt=setTimeout(()=>toastEl.classList.remove('show'),2800)};
-const isPremium=()=>S.plan==='Premium Mahasiswa';
+const isPremium=()=>siteConfig.featureFlags.premiumPaywall===false||S.plan==='Premium Mahasiswa';
 const done=()=>S.ans.length===Q.length&&S.fin;
 const counts=()=>{const c=[0,0,0,0];S.ans.forEach(a=>c[a]++);return c};
 const countsRange=(from,to)=>{const c=[0,0,0,0];S.ans.slice(from,to).forEach(a=>c[a]++);return c};
-const match=c=>{const n=S.ans.length||1,u=counts().map(x=>x/n);return Math.round(100*(1-.5*c.v.reduce((s,x,i)=>s+Math.abs(x-u[i]),0)))};
-const ranked=()=>C.map(c=>({...c,m:done()?match(c):null})).sort((a,b)=>done()?b.m-a.m:0);
+const match=c=>{const n=S.ans.length||1,u=counts().map(x=>x/n);return Math.round(100*(1-.5*(c.v||[.25,.25,.25,.25]).reduce((s,x,i)=>s+Math.abs(x-u[i]),0)))};
+const ranked=()=>getCareers().map(c=>({...c,m:done()?match(c):null})).sort((a,b)=>done()?b.m-a.m:0);
 const assessmentScores=()=>counts().map(x=>Math.round(100*x/Math.max(Q.length,1)));
 
 function fitReason(c,scores=assessmentScores()){
@@ -407,14 +531,15 @@ function assessmentInsights(r){
   return `<section class="section assessment-insights"><div class="card-top"><div><div class="section-kicker">Hasil yang terhubung</div><h2>Profilmu dan arah karier</h2></div><button type="button" class="btn btn-secondary" data-download-report>Unduh laporan PDF</button></div><div class="insight-grid"><article class="card radar-card"><h3>Minat & kekuatan</h3><p class="sub">Gabungan jawaban tentang minat dan pengalaman yang pernah kamu praktikkan.</p>${radarChart(scores)}</article><article class="card"><h3>3 karier teratas</h3>${r.slice(0,3).map((c,i)=>`<div class="top-career"><div class="top-career-title"><span class="step-num">0${i+1}</span><div><b>${esc(c.n)}</b><span class="tag pos" data-count-to="${c.m}">${c.m}% cocok</span></div></div><p>${esc(fitReason(c,scores))}</p><button type="button" class="text-link" data-target-career="${esc(c.id)}">Buat Peta Belajar</button></div>`).join('')}</article></div><p class="item-sub">Kecocokan dihitung dari sebaran jawaban dan bobot profil karier di CareerPath; ini panduan eksplorasi, bukan prediksi keberhasilan kerja.</p></section>`;
 }
 
-const goal=()=>C.find(c=>c.id===S.goal)||(done()?ranked()[0]:C[0]);
+const goal=()=>{const list=getCareers();return list.find(c=>c.id===S.goal)||(done()?ranked()[0]:list[0])||C[0]};
 const JOB_PLATFORMS=[
   ['LinkedIn Jobs','https://www.linkedin.com/jobs/search/?keywords='],
   ['Glints','https://glints.com/id/opportunities/jobs/explore?keyword='],
   ['JobStreet','https://id.jobstreet.com/id/job-search/?keywords=']
 ];
 const allJobs=()=>[
-  ...C.flatMap(c=>JOB_PLATFORMS.map((p,i)=>({
+  ...contentItems('job'),
+  ...getCareers().flatMap(c=>JOB_PLATFORMS.map((p,i)=>({
     id:`platform_${c.id}_${i}`,
     t:`Pencarian ${c.n}`,
     c:p[0],
@@ -425,11 +550,10 @@ const allJobs=()=>[
     r:[],
     u:`${p[1]}${encodeURIComponent(c.n)}`
   }))),
-  ...S.custom,
-  ...contentItems('jobs')
+  ...S.custom
 ];
 
-const mOf=id=>{const c=C.find(x=>x.id===id);return done()&&c?match(c):null};
+const mOf=id=>{const c=getCareers().find(x=>x.id===id);return done()&&c?match(c):null};
 const progOf=c=>{const d=S.done[c.id]||[];return d.filter(Boolean).length};
 const chips=a=>a.map(x=>`<span>${esc(x)}</span>`).join('');
 const bar=(p,key='')=>{
@@ -621,7 +745,7 @@ async function syncPremiumStatus(userId){
     if(error)return;
     const latest=rows?.[0]||null;
     S.latestPayment=latest;
-    const cutoff=Date.now()-30*24*60*60*1000;
+    const cutoff=Date.now()-(Number(siteConfig.premiumDurationDays)||30)*24*60*60*1000;
     const activeApproved=(rows||[]).find(r=>{
       if(r.status!=='approved')return false;
       const effectiveAt=new Date(r.reviewed_at||r.created_at).getTime();
@@ -761,10 +885,12 @@ function formatDate(value){
 }
 
 function compareCareers(){
-  const selected=(S.compare||[]).slice(0,2).map(id=>C.find(c=>c.id===id)).filter(Boolean);
+  const list=getCareers();
+  const selected=(S.compare||[]).slice(0,2).map(id=>list.find(c=>c.id===id)).filter(Boolean);
   if(selected.length!==2){toast('Pilih tepat dua karier untuk dibandingkan.');return}
+  const certsAll=getCerts();
   const cols=selected.map(c=>{
-    const certs=contentItems('certificates').filter(x=>x.car===c.id);
+    const certs=certsAll.filter(x=>x.car===c.id);
     return `<article class="compare-column"><div class="section-kicker">${esc(c.n)}</div><h2>${done()?`${match(c)}% cocok`:'Belum ada skor'}</h2><p class="sub">${esc(c.d)}</p><h3>Skill inti</h3><div class="skill-chips">${chips(c.sk)}</div><h3>Langkah Peta Belajar</h3><ol>${c.s.map(s=>`<li>${esc(s[0])}</li>`).join('')}</ol><h3>Sertifikat terkait</h3><ul>${certs.map(x=>`<li>${esc(x.title)} · ${x.cost==='free'?'Gratis':'Berbayar'}</li>`).join('')}</ul></article>`;
   }).join('');
   modal(`<div class="section-kicker">Bandingkan karier</div><h2 style="margin:4px 0 16px">Pilih arah yang ingin kamu dalami</h2><div class="compare-grid">${cols}</div><button type="button" class="btn btn-soft" id="closeCompare" style="margin-top:16px">Tutup</button>`);
@@ -813,7 +939,7 @@ function buildPdfBlob(linesInput,filename){
 }
 
 function reportContent(){
-  const g=goal(),r=ranked().slice(0,3),scores=assessmentScores(),skills=[...new Set(g.sk||[])],owned=new Set(S.ownedSkills||[]),certs=contentItems('certificates').filter(x=>x.car===g.id),steps=g.s||[],doneSteps=S.done[g.id]||[],lines=[];
+  const g=goal(),r=ranked().slice(0,3),scores=assessmentScores(),skills=[...new Set(g.sk||[])],owned=new Set(S.ownedSkills||[]),certs=getCerts().filter(x=>x.car===g.id),steps=g.s||[],doneSteps=S.done[g.id]||[],lines=[];
   const add=(text,size=10)=>lines.push({text,size});
   add('CareerPath - Laporan Hasil Tes Potensi',18);
   add(`Tanggal dibuat: ${formatDate(new Date())}`,10);
@@ -867,7 +993,7 @@ function downloadPortfolioPdf(){
   if(!S.portfolio.length){add('Belum ada proyek portofolio yang ditambahkan.')}
   else{
     S.portfolio.forEach((p,idx)=>{
-      const car=C.find(c=>c.id===p.careerId);
+      const car=getCareers().find(c=>c.id===p.careerId);
       add(`${idx+1}. ${p.title} [${p.status}]${car?` - ${car.n}`:''}`,11);
       if(p.summary)add(p.summary);
       if(p.url)add(`Tautan: ${p.url}`);
@@ -921,8 +1047,8 @@ function assess(){
 }
 
 function recs(){
-  const r=ranked(),p=$('#page-recommendations');
-  S.compare=(Array.isArray(S.compare)?S.compare:[]).filter(id=>C.some(c=>c.id===id)).slice(0,2);
+  const careers=getCareers(),r=ranked(),p=$('#page-recommendations');
+  S.compare=(Array.isArray(S.compare)?S.compare:[]).filter(id=>careers.some(c=>c.id===id)).slice(0,2);
   p.innerHTML=head('Jelajahi pilihan','Rekomendasi Karier',done()?'Diurutkan berdasarkan kecocokan dengan jawaban Tes Potensimu.':'Selesaikan Tes Potensi untuk melihat persentase kecocokan.','<button type="button" class="btn btn-secondary" data-page="assessment">'+(done()?'Ulangi':'Mulai')+' Tes Potensi</button>')+
     (done()?'':'<div class="notice" style="margin-bottom:16px">Persentase kecocokan baru muncul setelah Tes Potensi selesai.</div>')+
     `<div class="grid grid-2">${r.map(c=>`<article class="card career-card"><div style="display:flex;gap:16px;align-items:flex-start"><div class="stat-icon">${icon(c.i,18)}</div><div style="flex:1;min-width:0"><div class="card-top"><h2>${esc(c.n)}</h2>${c.m!=null?`<span class="tag pos mono-num">${c.m}% cocok</span>`:''}</div><p class="sub">${esc(c.d)}</p>${done()?`<p class="match-reason">${esc(fitReason(c))}</p>`:''}<div class="skill-chips">${chips(c.sk)}</div><label class="compare-pick"><input type="checkbox" data-compare-career="${esc(c.id)}"${S.compare.includes(c.id)?' checked':''}><span>Bandingkan karier ini</span></label><div class="career-actions"><button type="button" class="btn btn-primary" data-goal="${esc(c.id)}">Jadikan Target</button><button type="button" class="btn btn-soft" data-jobs="${esc(c.id)}">Lihat Lowongan</button></div></div></div></article>`).join('')}</div>`;
@@ -942,10 +1068,10 @@ function recs(){
 }
 
 function road(){
-  const g=goal(),d=S.done[g.id]||[],p=progOf(g),pg=$('#page-roadmap'),relevant=contentItems('certificates').filter(x=>x.car===g.id);
+  const careers=getCareers(),g=goal(),d=S.done[g.id]||[],p=progOf(g),pg=$('#page-roadmap'),relevant=getCerts().filter(x=>x.car===g.id);
   const details=CAREER_DETAILS[g.id]||[];
   const totalHours=details.reduce((sum,item)=>sum+(parseInt(item.hours,10)||0),0);
-  pg.innerHTML=head('Langkah kecil, progres nyata','Peta Belajar','Tandai sub-topik maupun tahap yang sudah selesai. Progres tersimpan otomatis.',`<select id="goalSel" aria-label="Target karier" style="height:44px;padding:0 12px;border-radius:8px;border:1px solid var(--border-strong);background:var(--app-surface)">${C.map(c=>`<option value="${c.id}"${c.id===g.id?' selected':''}>${esc(c.n)}</option>`).join('')}</select>`)+
+  pg.innerHTML=head('Langkah kecil, progres nyata','Peta Belajar','Tandai sub-topik maupun tahap yang sudah selesai. Progres tersimpan otomatis.',`<select id="goalSel" aria-label="Target karier" style="height:44px;padding:0 12px;border-radius:8px;border:1px solid var(--border-strong);background:var(--app-surface)">${careers.map(c=>`<option value="${c.id}"${c.id===g.id?' selected':''}>${esc(c.n)}</option>`).join('')}</select>`)+
     `<div class="grid grid-3" style="margin-bottom:16px"><div class="card stat"><div class="stat-icon">${icon('clock-3',18)}</div><div><div class="stat-label">Estimasi belajar</div><div class="stat-value">${totalHours||70} jam</div><div class="stat-note">Setara 6–12 bulan santai</div></div></div><div class="card stat"><div class="stat-icon is-accent">${icon('circle-check',18)}</div><div><div class="stat-label">Tahap selesai</div><div class="stat-value">${p} / 4</div><div class="stat-note">${p*25}% progres</div></div></div><div class="card stat"><div class="stat-icon">${icon('compass',18)}</div><div><div class="stat-label">Fokus utama</div><div class="stat-value is-text">${esc(g.n)}</div><div class="stat-note">${esc(g.sk.slice(0,3).join(' · '))}</div></div></div></div>`+
     `<div class="card"><div class="card-top"><h2>Peta Belajar menuju ${esc(g.n)}</h2><span class="tag accent mono-num">${p*25}%</span></div>${bar(p*25,`road-${g.id}`)}<div class="roadmap-steps">${g.s.map((s,i)=>{
       const det=details[i]||{hours:'16 jam',desc:'Pelajari materi inti dan praktikkan lewat proyek mini.',tasks:[],project:''};
@@ -997,7 +1123,7 @@ function portfolio(editId=null){
       <div class="card">
         <div class="card-top"><h2>Daftar proyek portofolio (${S.portfolio.length})</h2><span class="tag">${S.portfolio.filter(x=>x.status==='Selesai').length} selesai</span></div>
         ${S.portfolio.length?`<div class="grid grid-2">${S.portfolio.map(p=>{
-          const car=C.find(c=>c.id===p.careerId);
+          const car=getCareers().find(c=>c.id===p.careerId);
           return `<article class="card portfolio-card"><div class="card-top"><span class="tag">${esc(car?.n||'Umum')}</span><span class="tag ${p.status==='Selesai'?'pos':'warn'}">${esc(p.status)}</span></div><h3>${esc(p.title)}</h3><p class="sub">${esc(p.summary||'Belum ada ringkasan.')}</p>${p.url?`<a class="learn-link" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">Lihat tautan karya ${icon('external-link',14)}</a>`:''}<div class="portfolio-actions"><button type="button" class="btn btn-soft" data-edit-port="${esc(p.id)}">Edit</button><button type="button" class="btn btn-secondary" data-del-port="${esc(p.id)}">Hapus</button></div></article>`;
         }).join('')}</div>`:'<div class="notice">Belum ada proyek portofolio. Klik <b>Tambah Proyek</b> untuk mencatat studi kasus, repositori GitHub, atau prototipe Figma milikmu.</div>'}
       </div>
@@ -1023,7 +1149,7 @@ function portfolio(editId=null){
       <form id="portfolioForm">
         <div class="field"><label for="pfTitle">Judul proyek</label><input id="pfTitle" name="title" value="${esc(item?.title||'')}" required placeholder="Contoh: Analisis Retensi Pelanggan SQL"></div>
         <div class="form-row" style="margin-top:12px">
-          <div class="field"><label for="pfCareer">Karier terkait</label><select id="pfCareer" name="careerId">${C.map(c=>`<option value="${c.id}"${(item?.careerId||goal().id)===c.id?' selected':''}>${esc(c.n)}</option>`).join('')}</select></div>
+          <div class="field"><label for="pfCareer">Karier terkait</label><select id="pfCareer" name="careerId">${getCareers().map(c=>`<option value="${c.id}"${(item?.careerId||goal().id)===c.id?' selected':''}>${esc(c.n)}</option>`).join('')}</select></div>
           <div class="field"><label for="pfStatus">Status</label><select id="pfStatus" name="status">${['Draf','Selesai'].map(st=>`<option${item?.status===st?' selected':''}>${st}</option>`).join('')}</select></div>
         </div>
         <div class="field" style="margin-top:12px"><label for="pfUrl">Tautan karya (GitHub, Figma, Behance, atau PDF)</label><input id="pfUrl" name="url" type="url" value="${esc(item?.url||'')}" placeholder="https://"></div>
@@ -1068,14 +1194,14 @@ function portfolio(editId=null){
 
 let interviewCareerId='';
 function interview(){
-  const pg=$('#page-interview');
+  const pg=$('#page-interview'),careers=getCareers();
   const activeCareerId=interviewCareerId||goal().id;
-  const car=C.find(c=>c.id===activeCareerId)||C[0];
-  const questions=INTERVIEW_BANK[car.id]||INTERVIEW_BANK.data;
+  const car=careers.find(c=>c.id===activeCareerId)||careers[0]||C[0];
+  const questions=getInterviewQuestions(car.id);
   const prem=isPremium();
   const answeredCount=questions.filter(q=>String(S.starNotes[q.id]||'').trim().length>0).length;
 
-  pg.innerHTML=head('Persiapan wawancara','Latihan Wawancara STAR','Latih jawaban terstruktur (Situasi, Tugas, Aksi, Hasil) dan simpan catatanmu untuk setiap peran.',`<select id="intCareerSel" aria-label="Pilih peran wawancara" style="height:44px;padding:0 12px;border-radius:8px;border:1px solid var(--border-strong);background:var(--app-surface)">${C.map(c=>`<option value="${c.id}"${c.id===car.id?' selected':''}>${esc(c.n)}</option>`).join('')}</select>`)+
+  pg.innerHTML=head('Persiapan wawancara','Latihan Wawancara STAR','Latih jawaban terstruktur (Situasi, Tugas, Aksi, Hasil) dan simpan catatanmu untuk setiap peran.',`<select id="intCareerSel" aria-label="Pilih peran wawancara" style="height:44px;padding:0 12px;border-radius:8px;border:1px solid var(--border-strong);background:var(--app-surface)">${careers.map(c=>`<option value="${c.id}"${c.id===car.id?' selected':''}>${esc(c.n)}</option>`).join('')}</select>`)+
     `<div class="card notice" style="margin-bottom:16px"><b>${answeredCount}/${questions.length} pertanyaan untuk ${esc(car.n)}</b> sudah memiliki draf jawabanmu. ${prem?'Akses penuh Premium Mahasiswa aktif: semua soal dan poin evaluasi pewawancara terbuka.':'Mode Freemium membuka soal pertama setiap karier; Premium Mahasiswa membuka seluruh bank soal dan panduan poin yang dicari pewawancara.'}</div>`+
     `<div class="interview-list">${questions.map((item,idx)=>{
       const unlocked=prem||idx===0;
@@ -1114,7 +1240,7 @@ function jobs(){
   $('#page-jobs').innerHTML=head('Temukan peluang','Lowongan Kerja','Cari peluang berdasarkan karier, tambah lowongan pribadimu, dan catat progres lamaran.','<button type="button" class="btn btn-primary" id="addJob">Tambah Lowongan</button>')+
     `<div class="pipeline-bar"><div class="pipeline-stat"><span>Disimpan</span><strong>${savedCount}</strong></div><div class="pipeline-stat"><span>Dilamar</span><strong>${appliedCount}</strong></div><div class="pipeline-stat"><span>Wawancara</span><strong>${interviewCount}</strong></div><div class="pipeline-stat"><span>Diterima</span><strong>${acceptedCount}</strong></div></div>`+
     `<div class="notice job-source-note">CareerPath menautkan pencarian LinkedIn Jobs, Glints, dan JobStreet; daftar lowongan dan tanggal publikasinya berasal dari platform tersebut. Entri pribadi tanpa sumber dan tanggal publikasi diberi label <b>Contoh</b>.</div>`+
-    `<div class="card"><div class="job-filters"><input id="jq" aria-label="Cari posisi atau perusahaan" placeholder="Cari posisi atau perusahaan"><select id="jc" aria-label="Filter bidang karier"><option value="">Semua bidang</option>${C.map(c=>`<option value="${c.id}"${c.id===jobCar?' selected':''}>${esc(c.n)}</option>`).join('')}</select><select id="js" aria-label="Filter status lowongan"><option value="">Semua status</option><option value="saved">Tersimpan</option><option value="applied">Sudah dilamar</option></select></div><div id="jobList"></div></div>`;
+    `<div class="card"><div class="job-filters"><input id="jq" aria-label="Cari posisi atau perusahaan" placeholder="Cari posisi atau perusahaan"><select id="jc" aria-label="Filter bidang karier"><option value="">Semua bidang</option>${getCareers().map(c=>`<option value="${c.id}"${c.id===jobCar?' selected':''}>${esc(c.n)}</option>`).join('')}</select><select id="js" aria-label="Filter status lowongan"><option value="">Semua status</option><option value="saved">Tersimpan</option><option value="applied">Sudah dilamar</option></select></div><div id="jobList"></div></div>`;
   ['jq','jc','js'].forEach(i=>{$('#'+i).oninput=jlist});
   $('#addJob').onclick=()=>jobForm(null);
   jlist();
@@ -1140,7 +1266,7 @@ function jlist(){
 function jobDetail(id){
   const j=allJobs().find(x=>x.id===id);
   if(!j)return;
-  const c=C.find(x=>x.id===j.car),st=S.applied[id]||'Belum',note=S.jobNotes[id]||{};
+  const c=getCareers().find(x=>x.id===j.car),st=S.applied[id]||'Belum',note=S.jobNotes[id]||{};
   modal(`<div class="section-kicker">${esc(j.ty)} · ${esc(j.l)}</div><h2>${esc(j.t)}</h2><p class="sub"><b>${esc(j.c)}</b>${c?` · Bidang ${esc(c.n)}`:''}</p>${jobSourceMeta(j)}<p style="margin:16px 0">${esc(j.d)}</p>${j.r&&j.r.length?`<h3>Persyaratan</h3><ul>${j.r.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:''}<div class="form-row" style="margin:16px 0"><div class="field"><label for="st">Status lamaranmu</label><select id="st">${STAT.map(x=>`<option${x===st?' selected':''}>${x}</option>`).join('')}</select></div><div class="field"><label for="jobInterviewDate">Tanggal wawancara / follow-up</label><input id="jobInterviewDate" type="date" value="${esc(note.interviewDate||'')}"></div></div><div class="field" style="margin-bottom:16px"><label for="jobTrackNote">Catatan lamaran (kontak HR, hasil tes, tindak lanjut)</label><textarea id="jobTrackNote" placeholder="Catat perkembangan lamaranmu">${esc(note.text||'')}</textarea></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-primary" id="saveJobTrack">Simpan catatan</button>${j.u?`<a class="btn btn-secondary" href="${esc(j.u)}" target="_blank" rel="noopener noreferrer">Buka Tautan ${icon('external-link',15)}</a>`:''}${j.own?'<button type="button" class="btn btn-secondary" id="editJobBtn">Edit</button><button type="button" class="btn btn-secondary" id="del">Hapus</button>':''}<button type="button" class="btn btn-soft" id="mc">Tutup</button></div>`);
   $('#saveJobTrack').onclick=()=>{
     S.applied[id]=$('#st').value;
@@ -1161,7 +1287,7 @@ function jobDetail(id){
 }
 
 function jobForm(existing=null){
-  modal(`<h2>${existing?'Edit Lowongan':'Tambah Lowongan'}</h2><form id="jf"><div class="field"><label for="jfPos">Posisi</label><input id="jfPos" name="t" value="${esc(existing?.t||'')}" required></div><div class="field" style="margin-top:12px"><label for="jfComp">Perusahaan</label><input id="jfComp" name="c" value="${esc(existing?.c||'')}" required></div><div class="form-row" style="margin-top:12px"><div class="field"><label for="jfLoc">Lokasi</label><input id="jfLoc" name="l" value="${esc(existing?.l||'Remote')}"></div><div class="field"><label for="jfType">Tipe</label><select id="jfType" name="ty">${['Magang','Penuh waktu','Kontrak','Remote'].map(t=>`<option${existing?.ty===t?' selected':''}>${t}</option>`).join('')}</select></div></div><div class="field" style="margin-top:12px"><label for="jfCar">Bidang karier</label><select id="jfCar" name="car">${C.map(c=>`<option value="${c.id}"${existing?.car===c.id?' selected':''}>${esc(c.n)}</option>`).join('')}</select></div><div class="field" style="margin-top:12px"><label for="jfUrl">Sumber atau tautan lowongan</label><input id="jfUrl" name="u" type="url" value="${esc(existing?.u||'')}" placeholder="https://"></div><div class="field" style="margin-top:12px"><label for="jfPub">Tanggal publikasi</label><input id="jfPub" name="publishedAt" type="date" value="${esc(existing?.publishedAt||'')}"></div><div class="field" style="margin-top:12px"><label for="jfDesc">Deskripsi</label><input id="jfDesc" name="d" value="${esc(existing?.d||'')}"></div><div style="display:flex;gap:8px;margin-top:16px"><button class="btn btn-primary" type="submit">${existing?'Simpan perubahan':'Simpan'}</button><button class="btn btn-soft" type="button" id="jfCancel">Batal</button></div></form>`);
+  modal(`<h2>${existing?'Edit Lowongan':'Tambah Lowongan'}</h2><form id="jf"><div class="field"><label for="jfPos">Posisi</label><input id="jfPos" name="t" value="${esc(existing?.t||'')}" required></div><div class="field" style="margin-top:12px"><label for="jfComp">Perusahaan</label><input id="jfComp" name="c" value="${esc(existing?.c||'')}" required></div><div class="form-row" style="margin-top:12px"><div class="field"><label for="jfLoc">Lokasi</label><input id="jfLoc" name="l" value="${esc(existing?.l||'Remote')}"></div><div class="field"><label for="jfType">Tipe</label><select id="jfType" name="ty">${['Magang','Penuh waktu','Kontrak','Remote'].map(t=>`<option${existing?.ty===t?' selected':''}>${t}</option>`).join('')}</select></div></div><div class="field" style="margin-top:12px"><label for="jfCar">Bidang karier</label><select id="jfCar" name="car">${getCareers().map(c=>`<option value="${c.id}"${existing?.car===c.id?' selected':''}>${esc(c.n)}</option>`).join('')}</select></div><div class="field" style="margin-top:12px"><label for="jfUrl">Sumber atau tautan lowongan</label><input id="jfUrl" name="u" type="url" value="${esc(existing?.u||'')}" placeholder="https://"></div><div class="field" style="margin-top:12px"><label for="jfPub">Tanggal publikasi</label><input id="jfPub" name="publishedAt" type="date" value="${esc(existing?.publishedAt||'')}"></div><div class="field" style="margin-top:12px"><label for="jfDesc">Deskripsi</label><input id="jfDesc" name="d" value="${esc(existing?.d||'')}"></div><div style="display:flex;gap:8px;margin-top:16px"><button class="btn btn-primary" type="submit">${existing?'Simpan perubahan':'Simpan'}</button><button class="btn btn-soft" type="button" id="jfCancel">Batal</button></div></form>`);
   $('#jfCancel').onclick=()=>closeModal();
   $('#jf').onsubmit=e=>{
     e.preventDefault();
@@ -1179,7 +1305,7 @@ function jobForm(existing=null){
 }
 
 function certCard(c){
-  const job=C.find(x=>x.id===c.car);
+  const job=getCareers().find(x=>x.id===c.car);
   return `<article class="card cert-card"><div class="card-top"><span class="tag">${esc(job?.n||'Karier')}</span><span class="tag ${c.cost==='free'?'pos':'accent'}">${c.cost==='free'?'Gratis':'Berbayar'}</span></div><h3>${esc(c.title)}</h3><p class="item-sub">${esc(c.provider)}</p><p class="sub">${esc(c.desc)}</p><a class="btn btn-secondary cert-link" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">Lihat sertifikat ${icon('external-link',15)}</a></article>`;
 }
 
@@ -1187,11 +1313,11 @@ let certQuery='';
 function certificates(){
   const page=$('#page-certificates');
   page.innerHTML=head('Belajar sesuai tujuan','Sertifikat Karier','Pilih jalur karier, biaya, atau cari nama sertifikat.')+
-    `<div class="card cert-filters"><label class="field" for="certSearch"><span>Cari sertifikat</span><input id="certSearch" value="${esc(certQuery)}" placeholder="Contoh: Power BI, Google, AWS"></label><label class="field" for="certJob"><span>Bidang kerja</span><select id="certJob"><option value="">Semua pekerjaan</option>${C.map(c=>`<option value="${c.id}">${esc(c.n)}</option>`).join('')}</select></label><label class="field" for="certCost"><span>Biaya</span><select id="certCost"><option value="">Gratis dan berbayar</option><option value="free">Gratis</option><option value="paid">Berbayar</option></select></label></div><p class="sub cert-count" id="certCount"></p><div class="grid grid-3" id="certList"></div><div class="notice" style="margin-top:20px">Biaya, ketersediaan, dan syarat dapat berubah menurut negara atau penyedia. Label gratis/berbayar mengikuti informasi penyedia yang ditampilkan; cek tautan resmi sebelum mendaftar.</div>`;
+    `<div class="card cert-filters"><label class="field" for="certSearch"><span>Cari sertifikat</span><input id="certSearch" value="${esc(certQuery)}" placeholder="Contoh: Power BI, Google, AWS"></label><label class="field" for="certJob"><span>Bidang kerja</span><select id="certJob"><option value="">Semua pekerjaan</option>${getCareers().map(c=>`<option value="${c.id}">${esc(c.n)}</option>`).join('')}</select></label><label class="field" for="certCost"><span>Biaya</span><select id="certCost"><option value="">Gratis dan berbayar</option><option value="free">Gratis</option><option value="paid">Berbayar</option></select></label></div><p class="sub cert-count" id="certCount"></p><div class="grid grid-3" id="certList"></div><div class="notice" style="margin-top:20px">Biaya, ketersediaan, dan syarat dapat berubah menurut negara atau penyedia. Label gratis/berbayar mengikuti informasi penyedia yang ditampilkan; cek tautan resmi sebelum mendaftar.</div>`;
   const render=()=>{
     const q=$('#certSearch').value.trim().toLowerCase(),job=$('#certJob').value,cost=$('#certCost').value;
     certQuery=q;
-    const list=contentItems('certificates').filter(c=>(!q||(c.title+' '+c.provider+' '+c.desc).toLowerCase().includes(q))&&(!job||c.car===job)&&(!cost||c.cost===cost));
+    const list=getCerts().filter(c=>(!q||(c.title+' '+c.provider+' '+c.desc).toLowerCase().includes(q))&&(!job||c.car===job)&&(!cost||c.cost===cost));
     $('#certCount').textContent=`${list.length} sertifikat ditemukan`;
     $('#certList').innerHTML=list.length?list.map(certCard).join(''):'<div class="notice">Belum ada sertifikat untuk pilihan filter ini.</div>';
   };
@@ -1200,7 +1326,7 @@ function certificates(){
 
 let articleQuery='',articleTag='';
 function arts(){
-  const items=contentItems('articles');
+  const items=getArticles();
   const tags=[...new Set(items.map(a=>a.tag))];
   $('#page-articles').innerHTML=head('Belajar & bertumbuh','Artikel & Panduan Karier','Panduan praktis, cerita tokoh, dan langkah yang bisa langsung kamu coba.')+
     `<div class="card article-filters"><input id="artSearch" aria-label="Cari artikel" value="${esc(articleQuery)}" placeholder="Cari topik artikel atau nama tokoh"><select id="artTag" aria-label="Filter kategori artikel"><option value="">Semua kategori</option>${tags.map(t=>`<option${articleTag===t?' selected':''}>${esc(t)}</option>`).join('')}</select></div>`+
@@ -1323,15 +1449,18 @@ async function requestPremiumPayment(){
   if(!S.authenticated||!S.userId){toast('Masuk dahulu untuk mengajukan Premium.');showPage('login');return}
   const{data:latest,error:lookupError}=await authClient.from('premium_payment_requests').select('status,created_at,reviewed_at,transfer_reference,admin_note').eq('user_id',S.userId).order('created_at',{ascending:false}).limit(1).maybeSingle();
   if(lookupError){toast('Belum dapat memeriksa status pembayaran. Coba muat ulang.');return}
+  const danaNo=esc(siteConfig.danaNumber||'081228515708');
+  const priceText='Rp'+Number(siteConfig.premiumPrice||19000).toLocaleString('id-ID');
+  const durDays=Number(siteConfig.premiumDurationDays)||30;
   const note=latest?.status==='pending'
     ?`<div class="notice payment-pending">Pengajuan terakhir masih menunggu verifikasi (${esc(latest.transfer_reference)}).</div>`
     :latest?.status==='approved'
-      ?`<div class="notice payment-pending">Pembayaran disetujui (${esc(formatDate(latest.reviewed_at||latest.created_at))}). Premium aktif selama 30 hari.${latest.admin_note?` Catatan admin: ${esc(latest.admin_note)}`:''}</div>`
+      ?`<div class="notice payment-pending">Pembayaran disetujui (${esc(formatDate(latest.reviewed_at||latest.created_at))}). Premium aktif selama ${durDays} hari.${latest.admin_note?` Catatan admin: ${esc(latest.admin_note)}`:''}</div>`
       :latest?.status==='rejected'
         ?`<div class="notice payment-pending">Pengajuan terakhir ditolak.${latest.admin_note?` Alasan: <b>${esc(latest.admin_note)}</b>.`:''} Kamu dapat mengirim pengajuan baru setelah transfer.</div>`
         :'';
-  modal(`<div class="section-kicker">Pembayaran manual</div><h2 style="margin:4px 0 8px">Premium Mahasiswa</h2><p class="sub">Transfer <b>Rp19.000</b> untuk satu bulan melalui DANA ke nomor berikut.</p><div class="dana-destination"><div><small>Nomor tujuan DANA</small><strong>081228515708</strong></div><button class="btn btn-secondary" type="button" id="copyDana">Salin nomor</button></div><p class="item-sub">Pastikan nama penerima di aplikasi DANA benar sebelum mengirim. Pembayaran diverifikasi admin secara manual; masa aktif 30 hari dihitung sejak disetujui.</p>${note}<form id="paymentRequestForm"><div class="field"><label for="payerName">Nama pengirim DANA</label><input id="payerName" required maxlength="120" autocomplete="name"></div><div class="field" style="margin-top:12px"><label for="transferReference">ID transaksi / berita transfer</label><input id="transferReference" required minlength="3" maxlength="120" placeholder="Contoh: ID transaksi DANA"></div><div class="payment-actions"><button class="btn btn-primary" type="submit" ${latest?.status==='pending'||isPremium()?'disabled':''}>Kirim untuk diverifikasi</button><button class="btn btn-soft" type="button" id="paymentCancel">Tutup</button></div><p class="item-sub" id="paymentStatus" role="status"></p></form>`);
-  $('#copyDana').onclick=async()=>{try{await navigator.clipboard.writeText('081228515708');toast('Nomor DANA disalin.')}catch{toast('Salin nomor 081228515708 secara manual.')}};
+  modal(`<div class="section-kicker">Pembayaran manual</div><h2 style="margin:4px 0 8px">Premium Mahasiswa</h2><p class="sub">Transfer <b>${priceText}</b> untuk satu bulan melalui DANA ke nomor berikut.</p><div class="dana-destination"><div><small>Nomor tujuan DANA</small><strong>${danaNo}</strong></div><button class="btn btn-secondary" type="button" id="copyDana">Salin nomor</button></div><p class="item-sub">Pastikan nama penerima di aplikasi DANA benar sebelum mengirim. Pembayaran diverifikasi admin secara manual; masa aktif ${durDays} hari dihitung sejak disetujui.</p>${note}<form id="paymentRequestForm"><div class="field"><label for="payerName">Nama pengirim DANA</label><input id="payerName" required maxlength="120" autocomplete="name"></div><div class="field" style="margin-top:12px"><label for="transferReference">ID transaksi / berita transfer</label><input id="transferReference" required minlength="3" maxlength="120" placeholder="Contoh: ID transaksi DANA"></div><div class="payment-actions"><button class="btn btn-primary" type="submit" ${latest?.status==='pending'||S.plan==='Premium Mahasiswa'?'disabled':''}>Kirim untuk diverifikasi</button><button class="btn btn-soft" type="button" id="paymentCancel">Tutup</button></div><p class="item-sub" id="paymentStatus" role="status"></p></form>`);
+  $('#copyDana').onclick=async()=>{try{await navigator.clipboard.writeText(siteConfig.danaNumber||'081228515708');toast('Nomor DANA disalin.')}catch{toast(`Salin nomor ${siteConfig.danaNumber||'081228515708'} secara manual.`)}};
   $('#paymentCancel').onclick=()=>closeModal();
   $('#paymentRequestForm').onsubmit=async e=>{
     e.preventDefault();
@@ -1350,37 +1479,121 @@ async function requestPremiumPayment(){
   };
 }
 
-let adminTab='payments',adminSearch='',adminStatusFilter='',adminContentType='article';
+let adminTab='overview',adminSearch='',adminStatusFilter='',adminContentType='article',adminContentSearch='',adminUserSearch='',adminUserPlan='';
+
+function buildPaymentTrendChart(rows){
+  const days=[];
+  for(let i=6;i>=0;i--){
+    const d=new Date();
+    d.setHours(0,0,0,0);
+    d.setDate(d.getDate()-i);
+    const key=d.toISOString().slice(0,10);
+    const label=new Intl.DateTimeFormat('id-ID',{day:'2-digit',month:'short'}).format(d);
+    days.push({key,label,approved:0,other:0});
+  }
+  const byKey=new Map(days.map(d=>[d.key,d]));
+  (rows||[]).forEach(r=>{
+    const key=String(r.created_at||'').slice(0,10);
+    const bucket=byKey.get(key);
+    if(!bucket)return;
+    if(r.status==='approved')bucket.approved++;
+    else bucket.other++;
+  });
+  const maxVal=Math.max(4,...days.map(d=>d.approved+d.other));
+  const W=560,H=220,padL=34,padR=16,padT=16,padB=34;
+  const chartW=W-padL-padR,chartH=H-padT-padB;
+  const gridTicks=[0,0.25,0.5,0.75,1];
+  const gridSvg=gridTicks.map(t=>{
+    const y=(padT+chartH*(1-t)).toFixed(1);
+    const val=Math.round(maxVal*t);
+    return `<line class="chart-grid" x1="${padL}" y1="${y}" x2="${W-padR}" y2="${y}"/><text x="${padL-8}" y="${Number(y)+4}" text-anchor="end">${val}</text>`;
+  }).join('');
+  const slotW=chartW/days.length,barW=Math.min(28,slotW*0.46);
+  const barsSvg=days.map((d,idx)=>{
+    const cx=padL+slotW*idx+slotW/2;
+    const x=(cx-barW/2).toFixed(1);
+    const totalH=chartH*((d.approved+d.other)/maxVal);
+    const appH=chartH*(d.approved/maxVal);
+    const otherH=Math.max(0,totalH-appH);
+    const yOther=(padT+chartH-totalH).toFixed(1);
+    const yApp=(padT+chartH-appH).toFixed(1);
+    const total=d.approved+d.other;
+    return `
+      <g>
+        ${otherH>0?`<rect class="bar-pending" x="${x}" y="${yOther}" width="${barW}" height="${otherH.toFixed(1)}" rx="4"><title>${esc(d.label)}: ${d.other} menunggu/ditolak</title></rect>`:''}
+        ${appH>0?`<rect class="bar-approved" x="${x}" y="${yApp}" width="${barW}" height="${appH.toFixed(1)}" rx="4"><title>${esc(d.label)}: ${d.approved} disetujui</title></rect>`:''}
+        ${total>0?`<text x="${cx.toFixed(1)}" y="${(padT+chartH-totalH-6).toFixed(1)}" text-anchor="middle">${total}</text>`:''}
+        <text x="${cx.toFixed(1)}" y="${H-10}" text-anchor="middle">${esc(d.label)}</text>
+      </g>`;
+  }).join('');
+  return `<svg class="admin-svg-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafik tren pengajuan pembayaran 7 hari terakhir">${gridSvg}${barsSvg}</svg>`;
+}
+
+function downloadPaymentsCsv(rows,profileMap){
+  const escCsv=v=>`"${String(v??'').replace(/"/g,'""')}"`;
+  const headers=['ID','Pengirim','Email Akun','Referensi','Nominal','Metode','Status','Tanggal Pengajuan','Tanggal Review','Catatan Admin'];
+  const lines=[headers.map(escCsv).join(',')];
+  rows.forEach(r=>{
+    const prof=profileMap.get(r.user_id);
+    lines.push([
+      r.id,r.payer_name,prof?.email||r.user_id,r.transfer_reference,
+      r.amount_idr,r.payment_method,r.status,r.created_at,r.reviewed_at||'',r.admin_note||''
+    ].map(escCsv).join(','));
+  });
+  const blob=new Blob([lines.join('\n')],{type:'text/csv;charset=utf-8'});
+  const url=URL.createObjectURL(blob),a=document.createElement('a');
+  a.href=url;a.download=`careerpath-pembayaran-${new Date().toISOString().slice(0,10)}.csv`;a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1500);
+  toast('CSV pembayaran berhasil diunduh.');
+}
+
 async function adminPage(){
   const page=$('#page-admin');
   if(!S.isAdmin){page.innerHTML=head('Akses terbatas','Dashboard Admin','Akun ini belum memiliki izin admin.');return}
-  page.innerHTML=head('Pengelolaan CareerPath','Dashboard Admin','Verifikasi transfer DANA Premium dan pantau prospek institusi.')+'<div class="notice admin-loading" role="status">Memuat data admin…</div>';
+  page.innerHTML=head('Pusat kontrol CareerPath','Dashboard Admin','Kelola analitik, verifikasi pembayaran, seluruh konten, pengguna, dan pengaturan fitur.')+'<div class="notice admin-loading" role="status">Memuat data analitik & kontrol admin…</div>';
 
-  const[{data:rows,error},{data:profiles},{data:inquiries,error:inqErr},{data:contentRows,error:contentErr}]=await Promise.all([
+  const[payRes,profRes,inqRes,cmsRes,progRes]=await Promise.all([
     authClient.from('premium_payment_requests').select('id,user_id,plan,amount_idr,payment_method,payer_name,transfer_reference,status,created_at,reviewed_at,admin_note').order('created_at',{ascending:false}),
-    authClient.from('profiles').select('id,full_name,email').then(res=>res).catch(()=>({data:null})),
-    authClient.from('institution_inquiries').select('id,institution_name,contact_email,estimated_students,notes,status,created_at').order('created_at',{ascending:false}).then(res=>res).catch(()=>({data:null,error:true})),
-    authClient.from('site_content').select('id,content_type,content_id,data,is_published,updated_at').order('updated_at',{ascending:false}).then(res=>res).catch(()=>({data:null,error:true}))
+    authClient.from('profiles').select('id,full_name,email,status,interest,updated_at').order('updated_at',{ascending:false}).then(r=>r).catch(()=>({data:null,error:true})),
+    authClient.from('institution_inquiries').select('id,institution_name,contact_email,estimated_students,notes,status,created_at').order('created_at',{ascending:false}).then(r=>r).catch(()=>({data:null,error:true})),
+    authClient.from('cms_content').select('id,kind,payload,is_active,updated_at').order('updated_at',{ascending:false}).then(r=>r).catch(()=>({data:null,error:true})),
+    authClient.from('user_progress').select('user_id,state,updated_at').then(r=>r).catch(()=>({data:null,error:true}))
   ]);
 
-  if(error){
-    page.innerHTML=head('Pengelolaan CareerPath','Dashboard Admin','Verifikasi pembayaran DANA Premium.')+'<div class="notice" role="alert">Data belum dapat dimuat. Pastikan admin role sudah aktif pada sesi ini.</div>';
+  if(payRes.error){
+    page.innerHTML=head('Pusat kontrol CareerPath','Dashboard Admin','Verifikasi pembayaran DANA Premium.')+'<div class="notice" role="alert">Data belum dapat dimuat. Pastikan akun admin sudah memiliki klaim role admin di Supabase dan keluar-masuk kembali.</div>';
     return;
   }
 
-  const profileMap=new Map((profiles||[]).map(p=>[p.id,p]));
+  const rows=payRes.data||[];
+  const profiles=profRes.data||[];
+  const profileMap=new Map(profiles.map(p=>[p.id,p]));
+  const progressRows=progRes.data||[];
+  const progressMap=new Map(progressRows.map(p=>[p.user_id,p]));
+  const cmsErr=Boolean(cmsRes.error);
+  const cmsRows=cmsErr?loadLocalCmsRows():(cmsRes.data||[]);
+  if(!cmsErr){setPublishedFromRows(cmsRows);saveLocalCmsRows(cmsRows)}
+
+  const inqErr=Boolean(inqRes.error);
+  let localInquiries=[];
+  try{const raw=localStorage.getItem('careerpath_institution_interest');if(raw)localInquiries=[JSON.parse(raw)]}catch{}
+  const inquiryRows=inqErr?localInquiries:(inqRes.data||[]);
+
   const pending=rows.filter(x=>x.status==='pending').length;
   const approved=rows.filter(x=>x.status==='approved').length;
   const rejected=rows.filter(x=>x.status==='rejected').length;
   const revenue=rows.filter(x=>x.status==='approved').reduce((sum,x)=>sum+Number(x.amount_idr||0),0);
+  const totalUsers=profiles.length||1;
 
-  let localInquiries=[];
-  try{const raw=localStorage.getItem('careerpath_institution_interest');if(raw)localInquiries=[JSON.parse(raw)]}catch{}
-  const inquiryRows=inqErr?localInquiries:(inquiries||[]);
-
-  page.innerHTML=head('Pengelolaan CareerPath','Dashboard Admin','Verifikasi transfer DANA, tulis catatan review, dan kelola prospek kampus.','<button type="button" class="btn btn-secondary" id="refreshAdmin">Muat ulang</button>')+
-    `<div class="admin-stats"><article><small>Menunggu</small><strong>${pending}</strong></article><article><small>Disetujui</small><strong>${approved}</strong></article><article><small>Ditolak</small><strong>${rejected}</strong></article><article><small>Nominal disetujui</small><strong>Rp${revenue.toLocaleString('id-ID')}</strong></article></div>`+
-    `<div class="admin-tabs"><button type="button" class="admin-tab${adminTab==='payments'?' active':''}" data-admin-tab="payments">Verifikasi Pembayaran (${rows.length})</button><button type="button" class="admin-tab${adminTab==='inquiries'?' active':''}" data-admin-tab="inquiries">Prospek Institusi (${inquiryRows.length})</button><button type="button" class="admin-tab${adminTab==='content'?' active':''}" data-admin-tab="content">Kelola Konten</button></div>`+
+  page.innerHTML=head('Pusat kontrol CareerPath','Dashboard Admin',`Masuk sebagai ${esc(S.email||'Admin')} · Kontrol seluruh modul dan data platform.`,'<button type="button" class="btn btn-secondary" id="refreshAdmin">Muat ulang</button>')+
+    `<div class="admin-stats"><article><small>Total pengguna</small><strong>${totalUsers}</strong></article><article><small>Menunggu verifikasi</small><strong>${pending}</strong></article><article><small>Pendapatan disetujui</small><strong>Rp${revenue.toLocaleString('id-ID')}</strong></article><article><small>Prospek kampus</small><strong>${inquiryRows.length}</strong></article></div>`+
+    `<div class="admin-tabs" role="tablist" aria-label="Menu Dashboard Admin">
+      <button type="button" class="admin-tab${adminTab==='overview'?' active':''}" data-admin-tab="overview">Ringkasan & Grafik</button>
+      <button type="button" class="admin-tab${adminTab==='payments'?' active':''}" data-admin-tab="payments">Pembayaran & Institusi (${pending})</button>
+      <button type="button" class="admin-tab${adminTab==='content'?' active':''}" data-admin-tab="content">Kelola Konten</button>
+      <button type="button" class="admin-tab${adminTab==='users'?' active':''}" data-admin-tab="users">Pengguna (${totalUsers})</button>
+      <button type="button" class="admin-tab${adminTab==='settings'?' active':''}" data-admin-tab="settings">Pengaturan Fitur</button>
+    </div>`+
     `<div id="adminBody"></div>`;
 
   $('#refreshAdmin').onclick=adminPage;
@@ -1416,102 +1629,418 @@ async function adminPage(){
     };
   };
 
-  const openContentModal=(type,initial={},contentId='')=>{
-    const labels={article:'artikel',certificate:'sertifikat',job:'lowongan'},isArticle=type==='article',isCertificate=type==='certificate';
-    const title=isArticle?initial.t:isCertificate?initial.title:initial.t;
+  const openContentModal=(kind,initial={},existingId='')=>{
+    const labels={article:'Artikel',certificate:'Sertifikat',job:'Lowongan Kurasi',interview:'Soal Wawancara STAR',career:'Karier & Roadmap'};
+    const careers=getCareers();
     const field=(id,label,value='',extra='')=>`<div class="field"><label for="${id}">${label}</label><input id="${id}" value="${esc(value||'')}" ${extra}></div>`;
-    const careerSelect=`<div class="field"><label for="contentCareer">Karier terkait</label><select id="contentCareer">${C.map(c=>`<option value="${esc(c.id)}"${initial.car===c.id?' selected':''}>${esc(c.n)}</option>`).join('')}</select></div>`;
-    const fields=isArticle?
-      `${field('contentTitle','Judul',initial.t,'required maxlength="160"')}${field('contentTag','Kategori',initial.tag,'required maxlength="80"')}${field('contentSummary','Ringkasan',initial.s,'required maxlength="240"')}${field('contentAuthor','Penulis',initial.author||'Tim CareerPath','maxlength="100"')}<div class="field"><label for="contentBody">Isi artikel (satu paragraf per baris)</label><textarea id="contentBody" required>${esc((initial.b||[]).join('\n'))}</textarea></div>${field('contentSource','Tautan sumber (opsional)',initial.source,'type="url"')}${field('contentSourceLabel','Nama sumber (opsional)',initial.sourceLabel,'maxlength="120"')}`:
-      isCertificate?
-      `${field('contentTitle','Nama sertifikat',initial.title,'required maxlength="160"')}${field('contentProvider','Penyedia',initial.provider,'required maxlength="120"')}${careerSelect}<div class="field"><label for="contentCost">Biaya</label><select id="contentCost"><option value="free"${initial.cost==='free'?' selected':''}>Gratis</option><option value="paid"${initial.cost==='paid'?' selected':''}>Berbayar</option></select></div>${field('contentSummary','Keterangan',initial.desc,'required maxlength="300"')}${field('contentUrl','Tautan penyedia',initial.url,'type="url" required')}`:
-      `${field('contentTitle','Posisi',initial.t,'required maxlength="160"')}${field('contentCompany','Perusahaan',initial.c,'required maxlength="140"')}${careerSelect}${field('contentLocation','Lokasi',initial.l||'Indonesia','required maxlength="100"')}<div class="field"><label for="contentType">Tipe kerja</label><select id="contentType">${['Penuh waktu','Magang','Kontrak','Remote'].map(x=>`<option${(initial.ty||'Penuh waktu')===x?' selected':''}>${x}</option>`).join('')}</select></div>${field('contentSummary','Deskripsi',initial.d,'required maxlength="500"')}${field('contentUrl','Tautan lowongan',initial.u,'type="url" required')}${field('contentPublishedAt','Tanggal publikasi',initial.publishedAt,'type="date"')}<div class="field"><label for="contentRequirements">Persyaratan (satu per baris)</label><textarea id="contentRequirements">${esc((initial.r||[]).join('\n'))}</textarea></div>`;
-    modal(`<div class="section-kicker">CMS CareerPath</div><h2>${contentId?'Edit':'Tambah'} ${labels[type]}</h2><form id="contentForm" class="admin-content-form">${fields}<div class="payment-actions"><button class="btn btn-primary" type="submit">Simpan dan publikasikan</button><button class="btn btn-soft" type="button" id="cancelContent">Batal</button></div><p class="item-sub" id="contentStatus" role="status"></p></form>`);
-    $('#cancelContent').onclick=closeModal;
+    const careerSelect=`<div class="field"><label for="contentCareer">Karier terkait</label><select id="contentCareer">${careers.map(c=>`<option value="${esc(c.id)}"${(initial.car||careers[0]?.id)===c.id?' selected':''}>${esc(c.n)}</option>`).join('')}</select></div>`;
+    let fields='';
+    if(kind==='article'){
+      fields=`${field('contentTitle','Judul artikel',initial.t,'required maxlength="160"')}${field('contentTag','Kategori',initial.tag,'required maxlength="80"')}${field('contentSummary','Ringkasan',initial.s,'required maxlength="280"')}${field('contentAuthor','Penulis',initial.author||'Tim CareerPath','maxlength="100"')}<div class="field"><label for="contentBody">Isi artikel (satu paragraf per baris)</label><textarea id="contentBody" required>${esc((initial.b||[]).join('\n'))}</textarea></div>${field('contentSource','Tautan sumber (opsional)',initial.source,'type="url"')}${field('contentSourceLabel','Nama sumber (opsional)',initial.sourceLabel,'maxlength="120"')}`;
+    }else if(kind==='certificate'){
+      fields=`${field('contentTitle','Nama sertifikat',initial.title,'required maxlength="160"')}${field('contentProvider','Penyedia',initial.provider,'required maxlength="120"')}${careerSelect}<div class="field"><label for="contentCost">Biaya</label><select id="contentCost"><option value="free"${initial.cost==='free'?' selected':''}>Gratis</option><option value="paid"${initial.cost==='paid'?' selected':''}>Berbayar</option></select></div>${field('contentSummary','Keterangan',initial.desc,'required maxlength="300"')}${field('contentUrl','Tautan penyedia',initial.url,'type="url" required')}`;
+    }else if(kind==='job'){
+      fields=`${field('contentTitle','Posisi',initial.t,'required maxlength="160"')}${field('contentCompany','Perusahaan',initial.c,'required maxlength="140"')}${careerSelect}${field('contentLocation','Lokasi',initial.l||'Indonesia','required maxlength="100"')}<div class="field"><label for="contentType">Tipe kerja</label><select id="contentType">${['Penuh waktu','Magang','Kontrak','Remote'].map(x=>`<option${(initial.ty||'Penuh waktu')===x?' selected':''}>${x}</option>`).join('')}</select></div>${field('contentSummary','Deskripsi',initial.d,'required maxlength="500"')}${field('contentUrl','Tautan lowongan',initial.u,'type="url" required')}${field('contentPublishedAt','Tanggal publikasi',initial.publishedAt,'type="date"')}<div class="field"><label for="contentRequirements">Persyaratan (satu per baris)</label><textarea id="contentRequirements">${esc((initial.r||[]).join('\n'))}</textarea></div>`;
+    }else if(kind==='interview'){
+      fields=`${careerSelect}<div class="field"><label for="contentTitle">Pertanyaan wawancara</label><textarea id="contentTitle" required>${esc(initial.q||'')}</textarea></div><div class="field"><label for="contentSummary">Panduan STAR (Situasi, Tugas, Aksi, Hasil)</label><textarea id="contentSummary" required>${esc(initial.hint||'')}</textarea></div><div class="field"><label for="contentRubric">Poin yang dicari pewawancara (khusus Premium)</label><textarea id="contentRubric" required>${esc(initial.rubric||'')}</textarea></div>`;
+    }else{
+      const stagesText=(initial.s||[['Tahap 1','Skill 1'],['Tahap 2','Skill 2'],['Tahap 3','Skill 3'],['Tahap 4','Skill 4']]).map(s=>`${s[0]}|${s[1]}`).join('\n');
+      fields=`${field('contentTitle','Nama karier',initial.n,'required maxlength="120"')}${field('contentSummary','Deskripsi karier',initial.d,'required maxlength="280"')}${field('contentSkills','Skill inti (pisahkan dengan koma)',(initial.sk||[]).join(', '),'required')}<div class="field"><label for="contentBody">4 Tahap Peta Belajar (format: Judul|skill1,skill2 per baris)</label><textarea id="contentBody" required>${esc(stagesText)}</textarea></div>`;
+    }
+    modal(`<div class="section-kicker">CMS CareerPath</div><h2>${existingId?'Edit':'Tambah'} ${labels[kind]}</h2><form id="contentForm" class="admin-content-form">${fields}<div class="payment-actions"><button class="btn btn-primary" type="submit">Simpan & terapkan</button><button class="btn btn-soft" type="button" id="cancelContent">Batal</button></div><p class="item-sub" id="contentStatus" role="status"></p></form>`);
+    $('#cancelContent').onclick=()=>closeModal();
     $('#contentForm').onsubmit=async e=>{
       e.preventDefault();
-      const submit=e.currentTarget.querySelector('[type="submit"]'),status=$('#contentStatus');submit.disabled=true;status.textContent='Menyimpan konten…';
-      const data=isArticle?{t:$('#contentTitle').value.trim(),tag:$('#contentTag').value.trim(),s:$('#contentSummary').value.trim(),author:$('#contentAuthor').value.trim()||'Tim CareerPath',b:$('#contentBody').value.split('\n').map(x=>x.trim()).filter(Boolean),source:$('#contentSource').value.trim(),sourceLabel:$('#contentSourceLabel').value.trim()}:
-        isCertificate?{title:$('#contentTitle').value.trim(),provider:$('#contentProvider').value.trim(),car:$('#contentCareer').value,cost:$('#contentCost').value,desc:$('#contentSummary').value.trim(),url:$('#contentUrl').value.trim()}:
-        {t:$('#contentTitle').value.trim(),c:$('#contentCompany').value.trim(),car:$('#contentCareer').value,l:$('#contentLocation').value.trim(),ty:$('#contentType').value,d:$('#contentSummary').value.trim(),u:$('#contentUrl').value.trim(),publishedAt:$('#contentPublishedAt').value,r:$('#contentRequirements').value.split('\n').map(x=>x.trim()).filter(Boolean)};
-      const stableId=contentId||`cp-${crypto.randomUUID()}`;
-      const{error:saveError}=await authClient.from('site_content').upsert({content_type:type,content_id:stableId,data,is_published:true,updated_at:new Date().toISOString()},{onConflict:'content_type,content_id'});
+      const submit=e.currentTarget.querySelector('[type="submit"]'),status=$('#contentStatus');
+      submit.disabled=true;status.textContent='Menyimpan konten…';
+      let payload;
+      if(kind==='article'){
+        payload={t:$('#contentTitle').value.trim(),tag:$('#contentTag').value.trim(),s:$('#contentSummary').value.trim(),author:$('#contentAuthor').value.trim()||'Tim CareerPath',b:$('#contentBody').value.split('\n').map(x=>x.trim()).filter(Boolean),source:$('#contentSource').value.trim(),sourceLabel:$('#contentSourceLabel').value.trim()};
+      }else if(kind==='certificate'){
+        payload={title:$('#contentTitle').value.trim(),provider:$('#contentProvider').value.trim(),car:$('#contentCareer').value,cost:$('#contentCost').value,desc:$('#contentSummary').value.trim(),url:$('#contentUrl').value.trim()};
+      }else if(kind==='job'){
+        payload={t:$('#contentTitle').value.trim(),c:$('#contentCompany').value.trim(),car:$('#contentCareer').value,l:$('#contentLocation').value.trim(),ty:$('#contentType').value,d:$('#contentSummary').value.trim(),u:$('#contentUrl').value.trim(),publishedAt:$('#contentPublishedAt').value,r:$('#contentRequirements').value.split('\n').map(x=>x.trim()).filter(Boolean),own:1};
+      }else if(kind==='interview'){
+        payload={car:$('#contentCareer').value,q:$('#contentTitle').value.trim(),hint:$('#contentSummary').value.trim(),rubric:$('#contentRubric').value.trim()};
+      }else{
+        const sLines=$('#contentBody').value.split('\n').map(x=>x.trim()).filter(Boolean).slice(0,4).map(line=>{
+          const [name,skills='']=line.split('|');
+          return[name.trim(),skills.trim()];
+        });
+        payload={
+          n:$('#contentTitle').value.trim(),
+          d:$('#contentSummary').value.trim(),
+          i:initial.i||'compass',
+          v:initial.v||[.25,.25,.25,.25],
+          sk:$('#contentSkills').value.split(',').map(x=>x.trim()).filter(Boolean),
+          s:sLines.length?sLines:[['Dasar','Konsep inti']]
+        };
+      }
+      const id=existingId||`${kind}-${Date.now()}`;
+      const rowObj={id,kind,payload,is_active:initial.is_active!==false,updated_at:new Date().toISOString()};
+      let remoteOk=false;
+      if(authClient&&!cmsErr){
+        const{error:saveError}=await authClient.from('cms_content').upsert({...rowObj,updated_by:S.userId},{onConflict:'id'});
+        if(!saveError)remoteOk=true;
+      }
+      const nextLocal=loadLocalCmsRows().filter(x=>x.id!==id);
+      nextLocal.unshift(rowObj);
+      saveLocalCmsRows(nextLocal);
+      setPublishedFromRows(nextLocal);
       submit.disabled=false;
-      if(saveError){status.textContent='Konten belum tersimpan. Pastikan migrasi site_content sudah dijalankan.';return}
-      closeModal();toast('Konten berhasil dipublikasikan.');await refreshPublishedContent();adminPage();
+      closeModal();
+      toast(remoteOk?'Konten disimpan ke Supabase & diterapkan.':'Konten disimpan lokal & diterapkan.');
+      adminPage();
     };
   };
 
-  function renderContentTab(){
-    const body=$('#adminBody');
-    if(contentErr){body.innerHTML='<div class="card"><h2>Pengelolaan konten belum aktif</h2><p class="sub">Jalankan migrasi <code>20261202110000_site_content_cms.sql</code> di Supabase. Setelah itu muat ulang halaman admin.</p></div>';return}
-    const type=adminContentType,seeds=type==='article'?staticContent.articles:type==='certificate'?staticContent.certificates:[];
-    const records=(contentRows||[]).filter(row=>row.content_type===type),recordById=new Map(records.map(row=>[row.content_id,row]));
-    const titleOf=item=>type==='certificate'?item.title:item.t;
-    const knownIds=new Set(seeds.map(item=>item.id));
-    const entries=seeds.map(item=>{const record=recordById.get(item.id);if(record)recordById.delete(item.id);return{item:record?{...item,...record.data}:item,id:item.id,record,isSeed:true}});
-    for(const row of recordById.values())entries.push({item:{...row.data,id:row.content_id},id:row.content_id,record:row,isSeed:false});
-    const labels={article:'Artikel',certificate:'Sertifikat',job:'Lowongan'};
-    body.innerHTML=`<div class="admin-content-toolbar"><div class="admin-tabs" aria-label="Jenis konten">${Object.entries(labels).map(([key,label])=>`<button type="button" class="admin-tab${type===key?' active':''}" data-content-type="${key}">${label}</button>`).join('')}</div><button class="btn btn-primary" type="button" id="addContent">Tambah ${labels[type]}</button></div>${entries.length?`<div class="admin-content-list">${entries.map(({item,id,record,isSeed})=>`<article class="admin-content-row"><div><div class="card-top"><h3>${esc(titleOf(item)||'Tanpa judul')}</h3><span class="tag ${isSeed?'':'accent'}">${isSeed?(record?'Bawaan · disesuaikan':'Konten bawaan'):'Konten admin'}</span></div><p class="sub">${esc(type==='article'?`${item.tag||'Artikel'} · ${item.author||'Tim CareerPath'}`:type==='certificate'?`${item.provider||''} · ${item.cost==='free'?'Gratis':'Berbayar'}`:`${item.c||''} · ${item.l||''}`)}</p></div><div class="admin-actions"><button type="button" class="btn btn-secondary" data-edit-content="${esc(id)}">Edit</button>${record?`<button type="button" class="btn btn-soft" data-delete-content="${esc(id)}">${isSeed?'Pulihkan bawaan':'Hapus'}</button>`:''}</div></article>`).join('')}</div>`:'<div class="card"><p class="sub">Belum ada konten pada kategori ini.</p></div>'}`;
-    body.querySelectorAll('[data-content-type]').forEach(btn=>btn.onclick=()=>{adminContentType=btn.dataset.contentType;renderContentTab()});
-    $('#addContent').onclick=()=>openContentModal(type,{},'');
-    body.querySelectorAll('[data-edit-content]').forEach(btn=>btn.onclick=()=>{const entry=entries.find(x=>x.id===btn.dataset.editContent);if(entry)openContentModal(type,entry.item,entry.id)});
-    body.querySelectorAll('[data-delete-content]').forEach(btn=>btn.onclick=async()=>{
-      const row=records.find(x=>x.content_id===btn.dataset.deleteContent);if(!row)return;
-      const{error:deleteError}=await authClient.from('site_content').delete().eq('id',row.id);
-      if(deleteError){toast('Perubahan konten gagal dibatalkan.');return}
-      toast(knownIds.has(row.content_id)?'Konten bawaan dipulihkan.':'Konten dihapus.');await refreshPublishedContent();adminPage();
+  function renderOverviewTab(body){
+    const careers=getCareers();
+    const goalCounts=new Map(careers.map(c=>[c.id,0]));
+    progressRows.forEach(pr=>{
+      const gId=pr.state?.goal;
+      if(gId&&goalCounts.has(gId))goalCounts.set(gId,goalCounts.get(gId)+1);
     });
+    const hasGoalData=[...goalCounts.values()].some(v=>v>0);
+    const rankEntries=hasGoalData
+      ?careers.map(c=>({label:c.n,count:goalCounts.get(c.id)||0})).sort((a,b)=>b.count-a.count)
+      :[
+        {label:'Karier aktif',count:getCareers().length},
+        {label:'Sertifikat aktif',count:getCerts().length},
+        {label:'Artikel & Panduan',count:getArticles().length},
+        {label:'Soal Wawancara STAR',count:contentItems('interview').length},
+        {label:'Lowongan Kurasi Admin',count:contentItems('job').length}
+      ];
+    const rankMax=Math.max(1,...rankEntries.map(r=>r.count));
+    const pendingList=rows.filter(x=>x.status==='pending').slice(0,5);
+
+    body.innerHTML=`
+      <div class="admin-overview-grid">
+        <article class="card chart-card">
+          <div class="chart-head">
+            <div>
+              <h2>Tren Transaksi DANA (7 Hari Terakhir)</h2>
+              <p class="sub">${rows.length?`${approved} disetujui, ${pending} menunggu, ${rejected} ditolak dari total ${rows.length} pengajuan.`:'Belum ada pengajuan pembayaran masuk.'}</p>
+            </div>
+            <div class="chart-legend">
+              <span class="legend-item"><span class="legend-swatch" style="background:var(--accent)"></span>Disetujui</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:#d4d4d8"></span>Menunggu / Ditolak</span>
+            </div>
+          </div>
+          ${buildPaymentTrendChart(rows)}
+        </article>
+        <article class="card">
+          <div class="card-top">
+            <h2>${hasGoalData?'Minat Target Karier':'Inventaris Konten'}</h2>
+            <span class="tag mono-num">${hasGoalData?`${progressRows.length} profil`:'Aktif'}</span>
+          </div>
+          <div class="rank-list">
+            ${rankEntries.map(item=>`
+              <div class="rank-row">
+                <div class="rank-head"><span>${esc(item.label)}</span><strong>${item.count}</strong></div>
+                <div class="rank-track"><div class="rank-fill" style="width:${Math.round(item.count/rankMax*100)}%"></div></div>
+              </div>`).join('')}
+          </div>
+        </article>
+      </div>
+      <div class="card">
+        <div class="card-top">
+          <h2>Antrean Verifikasi Pembayaran</h2>
+          <button type="button" class="text-link" id="goPaymentsTab">Kelola semua (${rows.length})</button>
+        </div>
+        ${pendingList.length?`<div class="admin-list">${pendingList.map(x=>{
+          const profUser=profileMap.get(x.user_id);
+          return `<article class="admin-payment"><div><h3>${esc(x.payer_name)}</h3><p class="sub">Ref: <b>${esc(x.transfer_reference)}</b> · Rp${Number(x.amount_idr).toLocaleString('id-ID')} · ${esc(profUser?.email||x.user_id)}</p></div><div class="admin-actions"><button type="button" class="btn btn-primary" data-quick-review="approved" data-id="${esc(x.id)}">Setujui</button><button type="button" class="btn btn-soft" data-quick-review="rejected" data-id="${esc(x.id)}">Tolak</button></div></article>`;
+        }).join('')}</div>`:'<p class="sub">Tidak ada pengajuan pembayaran yang menunggu verifikasi saat ini.</p>'}
+      </div>`;
+    $('#goPaymentsTab').onclick=()=>{adminTab='payments';renderAdminTab()};
+    body.querySelectorAll('[data-quick-review]').forEach(btn=>btn.onclick=()=>{
+      const row=rows.find(r=>r.id===btn.dataset.id);
+      if(row)openReviewModal(row,btn.dataset.quickReview);
+    });
+  }
+
+  function renderPaymentsTab(body){
+    body.innerHTML=`
+      <div class="card admin-table-wrap" style="margin-bottom:16px">
+        <div class="card-top">
+          <h2>Verifikasi Pembayaran DANA</h2>
+          <button type="button" class="btn btn-secondary" id="exportPayCsv">Ekspor CSV</button>
+        </div>
+        <div class="admin-filters">
+          <input id="admSearch" value="${esc(adminSearch)}" aria-label="Cari pengaju atau referensi" placeholder="Cari nama pengirim, email, atau referensi">
+          <select id="admStatus" aria-label="Filter status pembayaran">
+            <option value="">Semua status</option>
+            <option value="pending"${adminStatusFilter==='pending'?' selected':''}>Menunggu</option>
+            <option value="approved"${adminStatusFilter==='approved'?' selected':''}>Disetujui</option>
+            <option value="rejected"${adminStatusFilter==='rejected'?' selected':''}>Ditolak</option>
+          </select>
+        </div>
+        <div id="admPayList"></div>
+      </div>
+      <div class="card admin-table-wrap">
+        <div class="card-top"><h2>Prospek Paket Institusi (${inquiryRows.length})</h2></div>
+        ${inqErr?'<div class="notice" style="margin-bottom:16px">Tabel <code>institution_inquiries</code> belum tersedia di Supabase; menampilkan catatan lokal jika ada.</div>':''}
+        ${inquiryRows.length?`<div class="admin-list">${inquiryRows.map(x=>`<article class="admin-payment"><div><div class="card-top"><h3>${esc(x.institution_name||x.name||'Institusi')}</h3><span class="tag ${x.status==='contacted'?'accent':x.status==='closed'?'pos':''}">${esc(x.status||'new')}</span></div><p class="sub">${esc(x.contact_email||x.email||'-')} · Perkiraan ${esc(x.estimated_students||x.students||'-')} mahasiswa</p>${x.notes?`<p class="item-sub">${esc(x.notes)}</p>`:''}<small>${x.created_at?esc(formatDate(x.created_at)):''}</small></div>${x.id&&!inqErr?`<div class="admin-actions"><select aria-label="Status prospek" data-inq-status="${esc(x.id)}" style="height:40px;padding:0 10px;border-radius:8px;border:1px solid var(--border-strong)">${['new','contacted','closed'].map(st=>`<option value="${st}"${x.status===st?' selected':''}>${st}</option>`).join('')}</select></div>`:''}</article>`).join('')}</div>`:'<p class="sub">Belum ada pengajuan prospek institusi.</p>'}
+      </div>`;
+
+    $('#exportPayCsv').onclick=()=>downloadPaymentsCsv(rows,profileMap);
+    const renderRows=()=>{
+      const q=$('#admSearch').value.trim().toLowerCase(),st=$('#admStatus').value;
+      adminSearch=q;adminStatusFilter=st;
+      const filtered=rows.filter(x=>{
+        const p=profileMap.get(x.user_id);
+        const hay=`${x.payer_name} ${x.transfer_reference} ${x.user_id} ${p?.email||''} ${p?.full_name||''}`.toLowerCase();
+        return(!q||hay.includes(q))&&(!st||x.status===st);
+      });
+      $('#admPayList').innerHTML=filtered.length?`<div class="admin-list">${filtered.map(x=>{
+        const profUser=profileMap.get(x.user_id);
+        const accountLabel=profUser?.email?`${esc(profUser.full_name||profUser.email)} (${esc(profUser.email)})`:esc(x.user_id);
+        return `<article class="admin-payment"><div><div class="card-top"><h3>${esc(x.payer_name)}</h3><span class="tag ${x.status==='approved'?'pos':x.status==='rejected'?'warn':''}">${x.status==='approved'?'Disetujui':x.status==='rejected'?'Ditolak':'Menunggu'}</span></div><p class="sub">${esc(x.plan)} · Rp${Number(x.amount_idr).toLocaleString('id-ID')} · ${esc(x.payment_method)}</p><p class="item-sub">Ref: <b>${esc(x.transfer_reference)}</b> · Akun: ${accountLabel}</p><small>Diajukan: ${esc(new Intl.DateTimeFormat('id-ID',{dateStyle:'medium',timeStyle:'short'}).format(new Date(x.created_at)))}${x.reviewed_at?` · Direview: ${esc(formatDate(x.reviewed_at))}`:''}</small>${x.admin_note?`<div class="admin-note-box">Catatan admin: ${esc(x.admin_note)}</div>`:''}</div><div class="admin-actions">${x.status!=='approved'?`<button type="button" class="btn btn-primary" data-review="approved" data-id="${esc(x.id)}">Setujui</button>`:''}${x.status!=='rejected'?`<button type="button" class="btn btn-soft" data-review="rejected" data-id="${esc(x.id)}">Tolak</button>`:''}</div></article>`;
+      }).join('')}</div>`:'<p class="sub">Tidak ada pengajuan pembayaran yang sesuai filter.</p>';
+      body.querySelectorAll('[data-review]').forEach(btn=>btn.onclick=()=>{
+        const row=rows.find(r=>r.id===btn.dataset.id);
+        if(row)openReviewModal(row,btn.dataset.review);
+      });
+    };
+    $('#admSearch').oninput=renderRows;$('#admStatus').onchange=renderRows;renderRows();
+
+    body.querySelectorAll('[data-inq-status]').forEach(sel=>sel.onchange=async()=>{
+      const{error:uErr}=await authClient.from('institution_inquiries').update({status:sel.value}).eq('id',sel.dataset.inqStatus);
+      if(uErr){toast('Gagal memperbarui status prospek.');return}
+      toast('Status prospek diperbarui.');
+      adminPage();
+    });
+  }
+
+  function renderContentTab(body){
+    const kind=adminContentType;
+    const labels={article:'Artikel',certificate:'Sertifikat',job:'Lowongan Kurasi',interview:'Soal STAR',career:'Karier'};
+    const items=contentItems(kind,{includeInactive:true});
+    const titleOf=item=>kind==='certificate'?item.title:kind==='interview'?item.q:kind==='career'?item.n:item.t;
+    const subOf=item=>kind==='article'?`${item.tag||'Artikel'} · ${item.author||'Tim CareerPath'}`:kind==='certificate'?`${item.provider||''} · ${item.cost==='free'?'Gratis':'Berbayar'}`:kind==='job'?`${item.c||''} · ${item.l||''}`:kind==='interview'?`Peran: ${getCareers().find(c=>c.id===item.car)?.n||item.car}`:`${(item.sk||[]).slice(0,4).join(', ')}`;
+
+    body.innerHTML=`
+      ${cmsErr?'<div class="notice" style="margin-bottom:16px">Tabel <code>cms_content</code> belum dijalankan di Supabase. Perubahan sementara disimpan lokal di browser ini; jalankan migrasi <code>20261202023000_admin_cms_and_settings.sql</code> untuk sinkronisasi publik.</div>':''}
+      <div class="admin-content-toolbar">
+        <div class="admin-tabs" aria-label="Jenis konten">${Object.entries(labels).map(([k,lbl])=>`<button type="button" class="admin-tab${kind===k?' active':''}" data-content-type="${k}">${lbl}</button>`).join('')}</div>
+        <button class="btn btn-primary" type="button" id="addContent">Tambah ${labels[kind]}</button>
+      </div>
+      <div class="admin-filters"><input id="cmsSearch" value="${esc(adminContentSearch)}" aria-label="Cari item konten" placeholder="Cari ${labels[kind].toLowerCase()}"></div>
+      <div id="cmsListWrap"></div>`;
+
+    const drawCmsList=()=>{
+      const q=$('#cmsSearch').value.trim().toLowerCase();
+      adminContentSearch=q;
+      const filtered=items.filter(item=>!q||(String(titleOf(item))+' '+subOf(item)).toLowerCase().includes(q));
+      $('#cmsListWrap').innerHTML=filtered.length?`<div class="admin-content-list">${filtered.map(item=>`
+        <article class="admin-content-row">
+          <div>
+            <div class="card-top"><h3>${esc(titleOf(item)||'Tanpa judul')}</h3><span class="tag ${item.is_active===false?'warn':item._isSeed?'':'accent'}">${item.is_active===false?'Nonaktif':item._cmsRow?(item._isSeed?'Bawaan · diubah':'Konten admin'):'Bawaan'}</span></div>
+            <p class="sub">${esc(subOf(item))}</p>
+          </div>
+          <div class="admin-actions">
+            <button type="button" class="btn btn-secondary" data-edit-content="${esc(item.id)}">Edit</button>
+            <button type="button" class="btn btn-soft" data-toggle-content="${esc(item.id)}">${item.is_active===false?'Aktifkan':'Nonaktifkan'}</button>
+            ${item._cmsRow?`<button type="button" class="btn btn-soft" data-delete-content="${esc(item.id)}">${item._isSeed?'Pulihkan':'Hapus'}</button>`:''}
+          </div>
+        </article>`).join('')}</div>`:'<div class="card"><p class="sub">Belum ada konten yang cocok.</p></div>';
+
+      body.querySelectorAll('[data-edit-content]').forEach(btn=>btn.onclick=()=>{
+        const entry=items.find(x=>x.id===btn.dataset.editContent);
+        if(entry)openContentModal(kind,entry,entry.id);
+      });
+      body.querySelectorAll('[data-toggle-content]').forEach(btn=>btn.onclick=async()=>{
+        const entry=items.find(x=>x.id===btn.dataset.toggleContent);
+        if(!entry)return;
+        const nextActive=entry.is_active===false;
+        const cleanPayload={...entry};
+        delete cleanPayload._cmsRow;delete cleanPayload._isSeed;delete cleanPayload.is_active;delete cleanPayload.id;
+        const rowObj={id:entry.id,kind,payload:cleanPayload,is_active:nextActive,updated_at:new Date().toISOString()};
+        if(authClient&&!cmsErr){
+          await authClient.from('cms_content').upsert({...rowObj,updated_by:S.userId},{onConflict:'id'});
+        }
+        const nextLocal=loadLocalCmsRows().filter(x=>x.id!==entry.id);
+        nextLocal.unshift(rowObj);
+        saveLocalCmsRows(nextLocal);setPublishedFromRows(nextLocal);
+        toast(nextActive?'Konten diaktifkan.':'Konten dinonaktifkan.');
+        adminPage();
+      });
+      body.querySelectorAll('[data-delete-content]').forEach(btn=>btn.onclick=async()=>{
+        const entry=items.find(x=>x.id===btn.dataset.deleteContent);
+        if(!entry)return;
+        if(authClient&&!cmsErr){
+          await authClient.from('cms_content').delete().eq('id',entry.id);
+        }
+        const nextLocal=loadLocalCmsRows().filter(x=>x.id!==entry.id);
+        saveLocalCmsRows(nextLocal);setPublishedFromRows(nextLocal);
+        toast(entry._isSeed?'Konten bawaan dipulihkan.':'Konten dihapus.');
+        adminPage();
+      });
+    };
+
+    body.querySelectorAll('[data-content-type]').forEach(btn=>btn.onclick=()=>{adminContentType=btn.dataset.contentType;adminContentSearch='';renderContentTab(body)});
+    $('#addContent').onclick=()=>openContentModal(kind,{},'');
+    $('#cmsSearch').oninput=drawCmsList;
+    drawCmsList();
+  }
+
+  function renderUsersTab(body){
+    const careers=getCareers();
+    const cutoff=Date.now()-(Number(siteConfig.premiumDurationDays)||30)*24*60*60*1000;
+    const userList=(profiles.length?profiles:[{id:S.userId||'self',full_name:S.name||'Admin',email:S.email||'-',status:S.status||'Admin',interest:S.interest||''}]).map(u=>{
+      const pr=progressMap.get(u.id)?.state||(u.id===S.userId?extractSyncPayload(S):{});
+      const activePay=rows.find(r=>r.user_id===u.id&&r.status==='approved'&&new Date(r.reviewed_at||r.created_at).getTime()>=cutoff);
+      const plan=activePay?'Premium Mahasiswa':'Freemium';
+      const goalCareer=careers.find(c=>c.id===pr.goal)?.n||'Belum dipilih';
+      const quizDone=Array.isArray(pr.ans)&&pr.ans.length===Q.length&&pr.fin;
+      const portCount=Array.isArray(pr.portfolio)?pr.portfolio.length:0;
+      return{u,pr,plan,goalCareer,quizDone,portCount};
+    });
+
+    body.innerHTML=`
+      <div class="card admin-table-wrap">
+        <div class="admin-filters">
+          <input id="admUserSearch" value="${esc(adminUserSearch)}" aria-label="Cari pengguna" placeholder="Cari nama, email, atau status pengguna">
+          <select id="admUserPlan" aria-label="Filter paket pengguna">
+            <option value="">Semua paket</option>
+            <option value="Premium Mahasiswa"${adminUserPlan==='Premium Mahasiswa'?' selected':''}>Premium Mahasiswa</option>
+            <option value="Freemium"${adminUserPlan==='Freemium'?' selected':''}>Freemium</option>
+          </select>
+        </div>
+        <div id="admUserTableWrap"></div>
+      </div>`;
+
+    const drawUsers=()=>{
+      const q=$('#admUserSearch').value.trim().toLowerCase(),pl=$('#admUserPlan').value;
+      adminUserSearch=q;adminUserPlan=pl;
+      const filtered=userList.filter(x=>{
+        const hay=`${x.u.full_name} ${x.u.email} ${x.u.status} ${x.goalCareer}`.toLowerCase();
+        return(!q||hay.includes(q))&&(!pl||x.plan===pl);
+      });
+      $('#admUserTableWrap').innerHTML=filtered.length?`<div class="admin-table-scroll"><table class="admin-data-table"><thead><tr><th>Nama & Email</th><th>Status</th><th>Paket</th><th>Target Karier</th><th>Tes</th><th>Portofolio</th><th>Aksi</th></tr></thead><tbody>${filtered.map(x=>`<tr><td><b>${esc(x.u.full_name||'Pengguna')}</b><br><small style="color:var(--muted)">${esc(x.u.email||x.u.id)}</small></td><td>${esc(x.u.status||'-')}</td><td><span class="tag ${x.plan==='Premium Mahasiswa'?'accent':''}">${esc(x.plan)}</span></td><td>${esc(x.goalCareer)}</td><td class="mono-num">${x.quizDone?'Selesai':'Belum'}</td><td class="mono-num">${x.portCount}</td><td><button type="button" class="btn btn-soft" data-user-detail="${esc(x.u.id)}">Detail</button></td></tr>`).join('')}</tbody></table></div>`:'<p class="sub">Tidak ada pengguna yang cocok dengan filter.</p>';
+
+      body.querySelectorAll('[data-user-detail]').forEach(btn=>btn.onclick=()=>{
+        const entry=userList.find(x=>x.u.id===btn.dataset.userDetail);
+        if(!entry)return;
+        const cvDone=Object.values(entry.pr.cvChecks||{}).filter(Boolean).length;
+        modal(`
+          <div class="section-kicker">Profil & progres pengguna</div>
+          <h2>${esc(entry.u.full_name||entry.u.email||'Pengguna')}</h2>
+          <p class="sub">${esc(entry.u.email||entry.u.id)} · ${esc(entry.u.status||'-')}</p>
+          <div class="admin-note-box" style="margin-top:16px">
+            <b>Paket:</b> ${esc(entry.plan)}<br>
+            <b>Target karier:</b> ${esc(entry.goalCareer)}<br>
+            <b>Tes Potensi:</b> ${entry.quizDone?'Selesai':'Belum selesai'}<br>
+            <b>Portofolio tercatat:</b> ${entry.portCount} proyek<br>
+            <b>Checklist CV:</b> ${cvDone} / ${CV_ITEMS.length} terpenuhi
+          </div>
+          <button type="button" class="btn btn-soft" id="closeUserDetail" style="margin-top:16px">Tutup</button>`);
+        $('#closeUserDetail').onclick=()=>closeModal();
+      });
+    };
+    $('#admUserSearch').oninput=drawUsers;$('#admUserPlan').onchange=drawUsers;drawUsers();
+  }
+
+  function renderSettingsTab(body){
+    const flags=siteConfig.featureFlags||DEFAULT_SITE_CONFIG.featureFlags;
+    const toggleMeta=[
+      ['assessment','Tes Potensi','Kuis 8 pertanyaan reflektif dan grafik radar.'],
+      ['roadmap','Peta Belajar','Tahapan belajar dan analisis skill inti.'],
+      ['portfolio','Portofolio & CV','Pelacak proyek dan checklist kesiapan CV.'],
+      ['interview','Latihan Wawancara STAR','Bank soal wawancara dan catatan draf STAR.'],
+      ['jobs','Lowongan Kerja','Pencarian lowongan, lowongan kurasi, dan pelacak lamaran.'],
+      ['articles','Artikel & Panduan','Kumpulan panduan karier dan cerita tokoh.'],
+      ['certificates','Sertifikat','Katalog sertifikasi gratis dan berbayar.'],
+      ['premiumPaywall','Gerbang Premium Mahasiswa','Batasi bank soal STAR & ekspor PDF CV khusus akun Premium.']
+    ];
+    body.innerHTML=`
+      <form id="adminSettingsForm" class="grid" style="gap:16px">
+        <div class="card">
+          <div class="card-top"><h2>Kontrol Fitur & Modul CareerPath</h2><span class="tag">Real-time</span></div>
+          <p class="sub" style="margin-bottom:16px">Aktifkan atau nonaktifkan fitur di navigasi pengguna kapan saja.</p>
+          <div class="admin-toggle-grid">
+            ${toggleMeta.map(([key,title,desc])=>`
+              <div class="admin-toggle-row">
+                <div><b>${esc(title)}</b><small>${esc(desc)}</small></div>
+                <label class="toggle-control" aria-label="${esc(title)}"><input type="checkbox" data-flag="${key}"${flags[key]!==false?' checked':''}></label>
+              </div>`).join('')}
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-top"><h2>Pengaturan Pembayaran, Paket & Pengumuman</h2></div>
+          <div class="form-row">
+            <div class="field"><label for="cfgDana">Nomor DANA tujuan</label><input id="cfgDana" value="${esc(siteConfig.danaNumber)}" required></div>
+            <div class="field"><label for="cfgPrice">Harga Premium (Rp)</label><input id="cfgPrice" type="number" min="1000" value="${Number(siteConfig.premiumPrice||19000)}" required></div>
+            <div class="field"><label for="cfgDays">Masa aktif (hari)</label><input id="cfgDays" type="number" min="1" value="${Number(siteConfig.premiumDurationDays||30)}" required></div>
+          </div>
+          <div class="field" style="margin-top:12px"><label for="cfgInst">Label harga Paket Institusi</label><input id="cfgInst" value="${esc(siteConfig.institutionPriceLabel)}" required></div>
+          <div class="field" style="margin-top:12px"><label for="cfgBanner">Banner pengumuman global (kosongkan untuk menyembunyikan)</label><input id="cfgBanner" value="${esc(siteConfig.maintenanceBanner||'')}" placeholder="Contoh: Pembaruan katalog sertifikat Desember 2026 sudah tersedia."></div>
+          <div class="payment-actions">
+            <button type="submit" class="btn btn-primary">Simpan pengaturan</button>
+            <button type="button" class="btn btn-soft" id="resetCfgBtn">Pulihkan default</button>
+          </div>
+        </div>
+      </form>`;
+
+    const persistSettings=async nextCfg=>{
+      siteConfig=nextCfg;
+      saveLocalSiteConfig();
+      applySiteConfigToUI();
+      let remoteOk=false;
+      if(authClient){
+        try{
+          const{error:cfgErr}=await authClient.from('app_settings').upsert({key:'platform_config',value:siteConfig,updated_at:new Date().toISOString(),updated_by:S.userId},{onConflict:'key'});
+          if(!cfgErr)remoteOk=true;
+        }catch{}
+      }
+      toast(remoteOk?'Pengaturan disimpan ke Supabase & diterapkan.':'Pengaturan disimpan lokal & diterapkan.');
+    };
+
+    $('#adminSettingsForm').onsubmit=async e=>{
+      e.preventDefault();
+      const nextFlags={};
+      body.querySelectorAll('[data-flag]').forEach(cb=>{nextFlags[cb.dataset.flag]=cb.checked});
+      await persistSettings({
+        danaNumber:$('#cfgDana').value.trim()||'081228515708',
+        premiumPrice:Number($('#cfgPrice').value)||19000,
+        premiumDurationDays:Number($('#cfgDays').value)||30,
+        institutionPriceLabel:$('#cfgInst').value.trim()||'Rp5.000–Rp10.000',
+        maintenanceBanner:$('#cfgBanner').value.trim(),
+        featureFlags:nextFlags
+      });
+    };
+    $('#resetCfgBtn').onclick=async()=>{
+      await persistSettings(structuredCloneSafe(DEFAULT_SITE_CONFIG));
+      renderSettingsTab(body);
+    };
   }
 
   function renderAdminTab(){
     page.querySelectorAll('[data-admin-tab]').forEach(b=>b.classList.toggle('active',b.dataset.adminTab===adminTab));
     const body=$('#adminBody');
-    if(adminTab==='payments'){
-      body.innerHTML=`<div class="card admin-table-wrap"><div class="admin-filters"><input id="admSearch" value="${esc(adminSearch)}" aria-label="Cari pengaju atau referensi" placeholder="Cari nama pengirim, email, atau referensi"><select id="admStatus" aria-label="Filter status pembayaran"><option value="">Semua status</option><option value="pending"${adminStatusFilter==='pending'?' selected':''}>Menunggu</option><option value="approved"${adminStatusFilter==='approved'?' selected':''}>Disetujui</option><option value="rejected"${adminStatusFilter==='rejected'?' selected':''}>Ditolak</option></select></div><div id="admPayList"></div></div>`;
-      const renderRows=()=>{
-        const q=$('#admSearch').value.trim().toLowerCase(),st=$('#admStatus').value;
-        adminSearch=q;adminStatusFilter=st;
-        const filtered=rows.filter(x=>{
-          const p=profileMap.get(x.user_id);
-          const hay=`${x.payer_name} ${x.transfer_reference} ${x.user_id} ${p?.email||''} ${p?.full_name||''}`.toLowerCase();
-          return(!q||hay.includes(q))&&(!st||x.status===st);
-        });
-        $('#admPayList').innerHTML=filtered.length?`<div class="admin-list">${filtered.map(x=>{
-          const profUser=profileMap.get(x.user_id);
-          const accountLabel=profUser?.email?`${esc(profUser.full_name||profUser.email)} (${esc(profUser.email)})`:esc(x.user_id);
-          return `<article class="admin-payment"><div><div class="card-top"><h3>${esc(x.payer_name)}</h3><span class="tag ${x.status==='approved'?'pos':x.status==='rejected'?'warn':''}">${x.status==='approved'?'Disetujui':x.status==='rejected'?'Ditolak':'Menunggu'}</span></div><p class="sub">${esc(x.plan)} · Rp${Number(x.amount_idr).toLocaleString('id-ID')} · ${esc(x.payment_method)}</p><p class="item-sub">Ref: <b>${esc(x.transfer_reference)}</b> · Akun: ${accountLabel}</p><small>Diajukan: ${esc(new Intl.DateTimeFormat('id-ID',{dateStyle:'medium',timeStyle:'short'}).format(new Date(x.created_at)))}${x.reviewed_at?` · Direview: ${esc(formatDate(x.reviewed_at))}`:''}</small>${x.admin_note?`<div class="admin-note-box">Catatan admin: ${esc(x.admin_note)}</div>`:''}</div><div class="admin-actions">${x.status!=='approved'?`<button type="button" class="btn btn-primary" data-review="approved" data-id="${esc(x.id)}">Setujui</button>`:''}${x.status!=='rejected'?`<button type="button" class="btn btn-soft" data-review="rejected" data-id="${esc(x.id)}">Tolak</button>`:''}</div></article>`;
-        }).join('')}</div>`:'<p class="sub">Tidak ada pengajuan pembayaran yang sesuai filter.</p>';
-        body.querySelectorAll('[data-review]').forEach(btn=>btn.onclick=()=>{
-          const row=rows.find(r=>r.id===btn.dataset.id);
-          if(row)openReviewModal(row,btn.dataset.review);
-        });
-      };
-      $('#admSearch').oninput=renderRows;$('#admStatus').onchange=renderRows;renderRows();
-    }else if(adminTab==='content'){
-      renderContentTab();
-    }else{
-      body.innerHTML=`<div class="card admin-table-wrap">${inqErr?'<div class="notice" style="margin-bottom:16px">Tabel <code>institution_inquiries</code> belum tersedia di Supabase; menampilkan catatan lokal jika ada.</div>':''}${inquiryRows.length?`<div class="admin-list">${inquiryRows.map(x=>`<article class="admin-payment"><div><div class="card-top"><h3>${esc(x.institution_name||x.name||'Institusi')}</h3><span class="tag ${x.status==='contacted'?'accent':x.status==='closed'?'pos':''}">${esc(x.status||'new')}</span></div><p class="sub">${esc(x.contact_email||x.email||'-')} · Perkiraan ${esc(x.estimated_students||x.students||'-')} mahasiswa</p>${x.notes?`<p class="item-sub">${esc(x.notes)}</p>`:''}<small>${x.created_at?esc(formatDate(x.created_at)):''}</small></div>${x.id&&!inqErr?`<div class="admin-actions"><select aria-label="Status prospek" data-inq-status="${esc(x.id)}" style="height:40px;padding:0 10px;border-radius:8px;border:1px solid var(--border-strong)">${['new','contacted','closed'].map(st=>`<option value="${st}"${x.status===st?' selected':''}>${st}</option>`).join('')}</select></div>`:''}</article>`).join('')}</div>`:'<p class="sub">Belum ada pengajuan prospek institusi.</p>'}</div>`;
-      body.querySelectorAll('[data-inq-status]').forEach(sel=>sel.onchange=async()=>{
-        const{error:uErr}=await authClient.from('institution_inquiries').update({status:sel.value}).eq('id',sel.dataset.inqStatus);
-        if(uErr){toast('Gagal memperbarui status prospek.');return}
-        toast('Status prospek diperbarui.');
-        adminPage();
-      });
-    }
+    if(adminTab==='overview')renderOverviewTab(body);
+    else if(adminTab==='payments')renderPaymentsTab(body);
+    else if(adminTab==='content')renderContentTab(body);
+    else if(adminTab==='users')renderUsersTab(body);
+    else renderSettingsTab(body);
   }
   renderAdminTab();
 }
 
 function pricing(){
+  const priceText='Rp'+Number(siteConfig.premiumPrice||19000).toLocaleString('id-ID');
+  const durDays=Number(siteConfig.premiumDurationDays)||30;
+  const instPrice=esc(siteConfig.institutionPriceLabel||'Rp5.000–Rp10.000');
+  const danaNo=esc(siteConfig.danaNumber||'081228515708');
   $('#page-pricing').innerHTML=head('Paket CareerPath','Pilih dukungan yang cocok','Mulai gratis dengan fitur dasar, lalu tingkatkan sesuai kebutuhanmu.')+
     `<div class="pricing-current notice" style="margin-bottom:16px">Paket saat ini: <b>${esc(S.plan||'Freemium')}</b>.${S.latestPayment?.status==='pending'?' Pengajuan transfer DANA terakhirmu sedang menunggu verifikasi admin.':''}</div>`+
     `<div class="grid grid-3 pricing-grid">
       <article class="card pricing-card"><span class="tag pos">Mulai sekarang</span><h2>Freemium</h2><p class="price">Gratis<span>fitur dasar</span></p><p class="sub">Fitur dasar CareerPath untuk memulai perjalanan karier.</p><ul class="pricing-list"><li>Tes Potensi minat dan kekuatan</li><li>Peta Belajar 4 tahap dan analisis skill</li><li>Portofolio tracker dan 1 soal latihan STAR per karier</li></ul><button type="button" class="btn btn-secondary pricing-action" data-plan="Freemium">${S.plan==='Freemium'?'Paket aktif':'Gunakan gratis'}</button></article>
-      <article class="card pricing-card pricing-featured"><span class="tag accent">Pilihan mahasiswa</span><h2>Premium Mahasiswa</h2><p class="price">Rp19.000<span>per bulan</span></p><p class="sub">Pendampingan wawancara dan ekspor kesiapan karier penuh.</p><ul class="pricing-list"><li>Semua fitur Freemium</li><li>Bank lengkap 24 soal wawancara STAR dan poin penilaian</li><li>Ekspor ringkasan Portofolio & Checklist CV (PDF)</li></ul><button type="button" class="btn btn-primary pricing-action" data-plan="Premium Mahasiswa">${S.plan==='Premium Mahasiswa'?'Premium aktif':'Bayar via DANA'}</button></article>
-      <article class="card pricing-card"><span class="tag warn">Untuk kampus</span><h2>Paket Institusi</h2><p class="price">Rp5.000–Rp10.000<span>per mahasiswa / tahun</span></p><p class="sub">Harga per mahasiswa per tahun, disesuaikan dengan kebutuhan institusi.</p><ul class="pricing-list"><li>Akses CareerPath untuk mahasiswa</li><li>Dukungan implementasi institusi</li><li>Diskusikan skala dan kebutuhan kampus</li></ul><button type="button" class="btn btn-secondary pricing-action" id="institutionBtn">Hubungi tim institusi</button></article>
+      <article class="card pricing-card pricing-featured"><span class="tag accent">Pilihan mahasiswa</span><h2>Premium Mahasiswa</h2><p class="price">${priceText}<span>per bulan</span></p><p class="sub">Pendampingan wawancara dan ekspor kesiapan karier penuh.</p><ul class="pricing-list"><li>Semua fitur Freemium</li><li>Bank lengkap 24 soal wawancara STAR dan poin penilaian</li><li>Ekspor ringkasan Portofolio & Checklist CV (PDF)</li></ul><button type="button" class="btn btn-primary pricing-action" data-plan="Premium Mahasiswa">${S.plan==='Premium Mahasiswa'?'Premium aktif':'Bayar via DANA'}</button></article>
+      <article class="card pricing-card"><span class="tag warn">Untuk kampus</span><h2>Paket Institusi</h2><p class="price">${instPrice}<span>per mahasiswa / tahun</span></p><p class="sub">Harga per mahasiswa per tahun, disesuaikan dengan kebutuhan institusi.</p><ul class="pricing-list"><li>Akses CareerPath untuk mahasiswa</li><li>Dukungan implementasi institusi</li><li>Diskusikan skala dan kebutuhan kampus</li></ul><button type="button" class="btn btn-secondary pricing-action" id="institutionBtn">Hubungi tim institusi</button></article>
     </div>`+
-    `<div class="notice pricing-note" style="margin-top:20px">Pembayaran Premium menggunakan transfer DANA manual ke <b>081228515708</b>. Akses aktif 30 hari setelah admin memverifikasi transaksi.</div>`;
+    `<div class="notice pricing-note" style="margin-top:20px">Pembayaran Premium menggunakan transfer DANA manual ke <b>${danaNo}</b>. Akses aktif ${durDays} hari setelah admin memverifikasi transaksi.</div>`;
   $$('[data-plan]').forEach(b=>b.onclick=()=>{
     const plan=b.dataset.plan;
     if(plan==='Premium Mahasiswa'){requestPremiumPayment();return}
@@ -1613,7 +2142,10 @@ sidebarBackdrop?.addEventListener('click',closeMobileDrawers);
 
 function showPage(n,{updateHash=true}={}){
   if(!VALID_PAGES.has(n))n='landing';
-  if(S.isAdmin&&!['admin','profile'].includes(n))n='admin';
+  if(!S.isAdmin&&siteConfig.featureFlags&&siteConfig.featureFlags[n]===false){
+    toast('Fitur ini sedang dinonaktifkan sementara oleh admin.');
+    n='features';
+  }
   if(PROTECTED_PAGES.has(n)&&!S.authenticated){
     pendingProtectedRoute=n;
     try{sessionStorage.setItem('careerpath_pending_route',n)}catch{}
@@ -1622,6 +2154,7 @@ function showPage(n,{updateHash=true}={}){
   }
   if(n==='admin'&&!S.isAdmin){n=S.authenticated?'dashboard':'login';toast('Akun ini belum memiliki izin admin.')}
   document.body.classList.toggle('admin-mode',Boolean(S.isAdmin));
+  applySiteConfigToUI();
   closeMobileDrawers();
   if(R[n])R[n]();
   const isPublic=['landing','login','signup'].includes(n);
@@ -1696,9 +2229,9 @@ $('#globalSearch').addEventListener('keydown',e=>{
   if(e.key!=='Enter')return;
   const v=e.target.value.trim().toLowerCase();
   if(!v)return;
-  const c=C.find(x=>(x.n+' '+x.sk.join(' ')).toLowerCase().includes(v));
-  const artMatch=contentItems('articles').some(a=>(a.t+' '+a.s+' '+a.tag).toLowerCase().includes(v));
-  const certMatch=contentItems('certificates').some(x=>(x.title+' '+x.provider+' '+x.desc).toLowerCase().includes(v));
+  const c=getCareers().find(x=>(x.n+' '+x.sk.join(' ')).toLowerCase().includes(v));
+  const artMatch=getArticles().some(a=>(a.t+' '+a.s+' '+a.tag).toLowerCase().includes(v));
+  const certMatch=getCerts().some(x=>(x.title+' '+x.provider+' '+x.desc).toLowerCase().includes(v));
 
   if(/portofolio|cv|resume/.test(v))showPage('portfolio');
   else if(/wawancara|interview/.test(v))showPage('interview');

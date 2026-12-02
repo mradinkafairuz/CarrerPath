@@ -119,6 +119,15 @@ h1, h2, h3, h4, p, ul, ol {
   flex-direction: column;
 }
 
+.site-banner {
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: center;
+  padding: 8px 16px;
+}
+
 /* Marketing Topbar */
 .topbar {
   background: var(--surface);
@@ -2796,6 +2805,193 @@ body.in-app .notice {
   color: var(--ink-2);
 }
 
+/* Admin Pro Overview & Charts */
+.admin-overview-grid {
+  display: grid;
+  grid-template-columns: 1.65fr 1fr;
+  gap: 16px;
+  margin-bottom: 16px;
+  align-items: stretch;
+}
+
+.chart-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.chart-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.chart-head h2 {
+  margin: 0 0 4px;
+}
+
+.chart-legend {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  display: inline-block;
+}
+
+.admin-svg-chart {
+  width: 100%;
+  height: 260px;
+  display: block;
+  overflow: visible;
+}
+
+.admin-svg-chart text {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  fill: var(--muted);
+}
+
+.admin-svg-chart .chart-grid {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.admin-svg-chart .bar-approved {
+  fill: var(--accent);
+}
+
+.admin-svg-chart .bar-pending {
+  fill: #d4d4d8;
+}
+
+.rank-list {
+  display: grid;
+  gap: 12px;
+}
+
+.rank-row {
+  display: grid;
+  gap: 6px;
+}
+
+.rank-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.rank-head strong {
+  font-family: var(--font-mono);
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.rank-track {
+  height: 8px;
+  border-radius: 99px;
+  background: var(--app-raised);
+  overflow: hidden;
+}
+
+.rank-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--accent);
+}
+
+/* Admin Users Table & Settings Toggles */
+.admin-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.admin-data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.admin-data-table th,
+.admin-data-table td {
+  padding: 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.admin-data-table th {
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.admin-data-table td.mono-num {
+  white-space: nowrap;
+}
+
+.admin-toggle-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.admin-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-ctrl);
+  background: var(--app-surface);
+}
+
+.admin-toggle-row b {
+  display: block;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.admin-toggle-row small {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.toggle-control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 44px;
+  height: 26px;
+  flex-shrink: 0;
+}
+
+.toggle-control input {
+  width: 44px;
+  height: 26px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 /* Modal & Toast */
 .mo {
   position: fixed;
@@ -2985,7 +3181,8 @@ footer {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .split {
+  .split,
+  .admin-overview-grid {
     grid-template-columns: 1fr;
   }
 }
@@ -3128,6 +3325,8 @@ footer {
   .insight-grid,
   .compare-grid,
   .admin-stats,
+  .admin-overview-grid,
+  .admin-toggle-grid,
   .pipeline-bar,
   .access-layout {
     grid-template-columns: 1fr;

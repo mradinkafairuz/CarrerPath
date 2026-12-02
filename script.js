@@ -1407,7 +1407,7 @@ function accessPage(mode='login'){
     $('#rememberMe')?.addEventListener('change',e=>setRememberPref(e.target.checked));
   }
   const status=page.querySelector('.auth-status');
-  status.textContent=authClient?'Masuk untuk melanjutkan progres yang tersimpan di akunmu.':'Layanan login belum dapat dimuat. Periksa koneksi internet lalu muat ulang halaman.';
+  status.textContent=authClient?(signup?'Setelah mendaftar, buka tautan konfirmasi yang dikirim ke emailmu.':'Masuk untuk melanjutkan progres yang tersimpan di akunmu.'):'Layanan login belum dapat dimuat. Periksa koneksi internet lalu muat ulang halaman.';
   $('#accessForm').onsubmit=async e=>{
     e.preventDefault();
     if(!authReady){status.textContent='Sedang memeriksa sesi akun. Coba lagi sebentar.';return}
@@ -1421,7 +1421,7 @@ function accessPage(mode='login'){
         const {data,error}=await authClient.auth.signUp({email,password,options:{data:{full_name:$('#authName').value.trim()},emailRedirectTo:AUTH_EMAIL_REDIRECT}});
         if(error)throw error;
         if(data.session){await applySession(data.user);const next=pendingProtectedRoute||'dashboard';pendingProtectedRoute='';try{sessionStorage.removeItem('careerpath_pending_route')}catch{}showPage(next);toast('Akun berhasil dibuat.')}
-        else{status.textContent='Pendaftaran diterima. Buka email untuk mengonfirmasi akun, lalu masuk ke CareerPath.'}
+        else{status.textContent='Pendaftaran diterima. Buka tautan konfirmasi di email untuk mengaktifkan akun dan kembali ke CareerPath. Setelah konfirmasi, kamu akan masuk otomatis.'}
       }else{
         setRememberPref($('#rememberMe')?.checked??true);
         const {data,error}=await authClient.auth.signInWithPassword({email,password});
